@@ -24,7 +24,10 @@ if str(KUMA_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(KUMA_SCRIPTS_DIR))
 
 import generate_ops_health  # noqa: E402
-import kuma_daily_report  # noqa: E402
+try:
+    import kuma_daily_report  # noqa: E402
+except ImportError:  # Excluded in public OSS snapshot
+    kuma_daily_report = None
 import sync_offsite_backup  # noqa: E402
 import verify_backups  # noqa: E402
 
@@ -343,6 +346,8 @@ class GenerateOpsHealthTest(unittest.TestCase):
             self.assertTrue(payload["backup_verify"]["stale"])
             self.assertGreater(payload["backup_verify"]["age_days"], 9.0)
 
+        if kuma_daily_report is None:
+            return
         lines, has_down = kuma_daily_report.format_report_markdown(
             monitors=[{"name": "Blog", "latest_status": 1, "uptime_pct": 100.0, "avg_ping": 120, "cert_days": 60}],
             sys_info={
