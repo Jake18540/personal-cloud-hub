@@ -1,0 +1,17 @@
+<resources>
+    <color name="primary">#1976D2</color>
+    <color name="primary_dark">#0D47A1</color>
+    <color name="accent">#00BCD4</color>
+    <color name="background_light">#F8F9FA</color>
+    <color name="surface_light">#FFFFFF</color>
+    <color name="text_primary">#212121</color>
+    <color name="text_secondary">#757575</color>
+    <color name="ic_launcher_background">#FFFFFF</color>
+    <color name="brand_bg_blue">#4F6BFF</color>
+    <color name="brand_bg_cyan">#0EA5E9</color>
+    <color name="brand_bg_green">#10B981</color>
+    <color name="brand_bg_amber">#F59E0B</color>
+    <color name="brand_bg_red">#EF4444</color>
+    <color name="brand_bg_purple">#8B5CF6</color>
+    <color name="brand_bg_pink">#EC4899</color>
+</resources>

@@ -1,0 +1,92 @@
+name: VPS External Watchdog (外部存活哨兵)
+
+on:
+  schedule:
+    # 每 10 分钟从 GitHub 云端节点对 VPS 与 Uptime Kuma 进行一次外部拨测
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      send_test_msg:
+        description: '是否强制发送一条测试成功通知到企业微信？'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  contents: read
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 外部探测 VPS 与 Uptime Kuma 状态
+        env:
+          KUMA_STATUS_URL: "https://kuma.example.com/api/status-page/status"
+          VPS_IP: "203.0.113.10"
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          MENTION_MOBILE: ${{ secrets.MENTION_MOBILE }}
+          SEND_TEST: ${{ github.event.inputs.send_test_msg }}
+        run: |
+          set +e
+          SUCCESS=0
+          HTTP_CODE="000"
+
+          # 连续尝试 3 次，每次间隔 10 秒，避免偶发网络抖动误报
+          for i in 1 2 3; do
+            echo "Attempt $i: Checking $KUMA_STATUS_URL ..."
+            HTTP_CODE=$(curl -s -L -o /tmp/kuma_resp.json -w "%{http_code}" --connect-timeout 10 --max-time 15 "$KUMA_STATUS_URL")
+            if [ "$HTTP_CODE" = "200" ] && grep -q '"publicGroupList"' /tmp/kuma_resp.json 2>/dev/null; then
+              echo "✅ Uptime Kuma is healthy (HTTP 200)."
+              SUCCESS=1
+              break
+            fi
+            echo "⚠️ Attempt $i failed (HTTP_CODE=$HTTP_CODE). Waiting 10s before retry..."
+            sleep 10
+          done
+
+          if [ "$SUCCESS" = "1" ]; then
+            if [ "$SEND_TEST" = "true" ]; then
+              curl -s -X POST "$WECOM_WEBHOOK" \
+                -H "Content-Type: application/json" \
+                -d "{
+                  \"msgtype\": \"markdown\",
+                  \"markdown\": {
+                    \"content\": \"### 🟢 GitHub Actions 外部哨兵巡检正常\n> **检测节点**：GitHub Cloud Runner\n> **监控目标**：[kuma.example.com](https://kuma.example.com)\n> **VPS IP**：\`$VPS_IP\`\n> **状态**：HTTP 200 OK，外部哨兵已就绪！\"
+                  }
+                }"
+            fi
+            exit 0
+          fi
+
+          # 若连续 3 次失败，进一步诊断是整机失联还是仅 Web/Kuma 服务异常
+          nc -z -w 5 "$VPS_IP" 22 >/dev/null 2>&1
+          SSH_ALIVE=$?
+          nc -z -w 5 "$VPS_IP" 443 >/dev/null 2>&1
+          HTTPS_ALIVE=$?
+
+          if [ "$SSH_ALIVE" -ne 0 ] && [ "$HTTPS_ALIVE" -ne 0 ]; then
+            DIAGNOSIS="🚨 整机完全失联（SSH 22 与 HTTPS 443 端口均无法连接，可能是 VPS 宕机或网络中断）"
+          elif [ "$HTTPS_ALIVE" -ne 0 ]; then
+            DIAGNOSIS="⚠️ VPS 在线（SSH 22 可通），但 OpenResty (443 端口) 无法连接"
+          else
+            DIAGNOSIS="⚠️ VPS 与 OpenResty 在线，但 Uptime Kuma 接口异常（HTTP 状态码: $HTTP_CODE）"
+          fi
+
+          TIME_CST=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')
+
+          # 发送企业微信文本告警并 @ 手机号
+          curl -s -X POST "$WECOM_WEBHOOK" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"msgtype\": \"text\",
+              \"text\": {
+                \"content\": \"🚨【严重告警：VPS 外部哨兵检测到异常】\n时间：$TIME_CST\n检测源：GitHub Actions 外部云节点\n目标：https://kuma.example.com\nVPS IP：$VPS_IP\n诊断结论：$DIAGNOSIS\n请立即登录云厂商控制台或 SSH 检查服务器！\",
+                \"mentioned_mobile_list\": [\"$MENTION_MOBILE\"]
+              }
+            }"
+
+          exit 1

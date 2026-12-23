@@ -1,0 +1,51 @@
+name: Bug Report / 问题反馈
+description: Report a reproducible bug in the Android app, backend, or ops scripts.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please **do not** include API keys, passwords, tokens, or private server credentials.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component / 模块
+      options:
+        - Android App (LiukoushuiHub)
+        - Account Server (hub-accounts)
+        - Edge Lua APIs (feedback-api / notice-admin)
+        - Backup & Ops Scripts (scripts)
+        - Nginx / Deployment Config
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / 版本
+      placeholder: e.g. v1.6.20 (code 153) / commit SHA
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述
+      placeholder: Describe the actual behavior vs. expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: |
+        1. Open ...
+        2. Tap / Run ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Logs / 脱敏日志
+      render: shell

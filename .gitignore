@@ -1,0 +1,46 @@
+# Android build files
+**/build/
+**/.gradle/
+**/local.properties
+**/.idea/
+**/.cxx/
+**/.externalNativeBuild/
+*.iml
+
+# OS and IDE caches
+.DS_Store
+.directory
+*.tmp
+*.draft.md
+.draft.md
+*.log
+.kotlin/
+__pycache__/
+*.pyc
+
+# Sensitive credentials, keys, and certificates
+*.jks
+*.keystore
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+*.env
+*password*.txt
+keystore.properties
+hub-secrets.properties
+.agents/worktrees/
+
+# Large archives and backups
+VPS_Backup_*
+backups/
+*.tar.gz
+*.sql.gz
+*.zip
+*.bak
+
+# Build and release binaries
+*.apk
+*.aab
+target/
+node_modules/

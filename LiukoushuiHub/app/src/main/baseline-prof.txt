@@ -1,0 +1,42 @@
+# ART Baseline Profile rules for LiukoushuiHub
+# Covers cold-start initialization, Navigation, Todo & Memos scroll hot paths,
+# Search highlighting, Room persistence, and offline sync engine.
+
+# App entrypoint & Navigation
+HSPLonline/liukoushuiblog/hub/HubApplication;->**(**)**
+Lonline/liukoushuiblog/hub/HubApplication**;
+HSPLonline/liukoushuiblog/hub/MainActivity;->**(**)**
+Lonline/liukoushuiblog/hub/MainActivity**;
+Lonline/liukoushuiblog/hub/ui/navigation/**;
+Lonline/liukoushuiblog/hub/ui/theme/**;
+
+# Todo Dashboard, Calendar & Card Scroll Hot Path
+Lonline/liukoushuiblog/hub/ui/todo/TodoDashboardScreen**;
+Lonline/liukoushuiblog/hub/ui/todo/TodoViewModel**;
+Lonline/liukoushuiblog/hub/ui/todo/components/TodoCardItem**;
+Lonline/liukoushuiblog/hub/ui/todo/components/TodoCalendarView**;
+Lonline/liukoushuiblog/hub/ui/todo/components/TodoBanners**;
+Lonline/liukoushuiblog/hub/ui/todo/components/TodoDetailSheet**;
+
+# Memos Timeline, Gallery & Heatmap Hot Path
+Lonline/liukoushuiblog/hub/ui/memos/MemosScreen**;
+Lonline/liukoushuiblog/hub/ui/memos/MemosViewModel**;
+Lonline/liukoushuiblog/hub/ui/memos/components/MemoPhotoGalleryView**;
+Lonline/liukoushuiblog/hub/ui/memos/components/MemoHeatmapSheet**;
+Lonline/liukoushuiblog/hub/ui/memos/**;
+
+# Unified Search & Settings
+Lonline/liukoushuiblog/hub/ui/search/UnifiedSearchScreen**;
+Lonline/liukoushuiblog/hub/ui/search/UnifiedSearchViewModel**;
+Lonline/liukoushuiblog/hub/ui/settings/**;
+
+# Core Startup, Sync, Security & Repositories
+Lonline/liukoushuiblog/hub/core/database/**;
+Lonline/liukoushuiblog/hub/core/datastore/**;
+Lonline/liukoushuiblog/hub/core/network/**;
+Lonline/liukoushuiblog/hub/core/security/**;
+Lonline/liukoushuiblog/hub/core/sync/**;
+Lonline/liukoushuiblog/hub/core/parser/**;
+Lonline/liukoushuiblog/hub/core/util/**;
+Lonline/liukoushuiblog/hub/data/repository/**;
+Lonline/liukoushuiblog/hub/data/model/**;

@@ -1,0 +1,30 @@
+name: Security & Credential Gate
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  credential-scan:
+    name: Source & Report Credential Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan codebase and reports for sensitive credentials
+        run: |
+          echo "Scanning source code and audit reports for credential patterns..."
+          PATTERN='(tk_[0-9a-f]{20,}|sk-[A-Za-z0-9_-]{20,}|pat_[A-Za-z0-9._-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
+          MATCHES=$(git grep -EI "$PATTERN" -- 'LiukoushuiHub/app/src/main/' 'review-reports/' 'DEVELOPMENT_HANDOVER.md' 'publish_app.sh' 'nginx/' '.agents/' ':!*.example' || true)
+          if [ -n "$MATCHES" ]; then
+            echo "❌ [Security Gate] Found potential hardcoded credentials:"
+            echo "$MATCHES"
+            exit 1
+          fi
+          echo "✅ Security Gate: No hardcoded credentials detected in source code or audit reports."
+          echo "📌 Notice: Release APK artifact scanning is enforced locally by publish_app.sh via verify_apk_security.py"

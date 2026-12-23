@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">LiuKoushui</string>
+    <string name="nav_blog">博客</string>
+    <string name="nav_todo">待办</string>
+    <string name="nav_settings">设置</string>
+    <string name="widget_description">展示来自 Vikunja 的今日待办任务</string>
+    <string name="quick_capture_widget_description">桌面快捷捕获：一键直达记日记、建待办与 AI 快建</string>
+    <string name="quick_memo_tile_label">随手记</string>
+    <string name="share_to_hub">存入 LiuKoushui</string>
+    <string name="share_to_memos">存入 Memos 随笔</string>
+</resources>

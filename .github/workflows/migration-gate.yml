@@ -1,0 +1,38 @@
+name: Room Migration & Schema Gate
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'LiukoushuiHub/app/src/main/java/online/liukoushuiblog/hub/core/database/**'
+      - 'LiukoushuiHub/app/schemas/**'
+      - 'LiukoushuiHub/scripts/verify_migrations.py'
+      - 'LiukoushuiHub/scripts/selftest_verify_migrations.py'
+      - 'publish_app.sh'
+      - '.github/workflows/migration-gate.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'LiukoushuiHub/app/src/main/java/online/liukoushuiblog/hub/core/database/**'
+      - 'LiukoushuiHub/app/schemas/**'
+      - 'LiukoushuiHub/scripts/verify_migrations.py'
+      - 'LiukoushuiHub/scripts/selftest_verify_migrations.py'
+      - 'publish_app.sh'
+      - '.github/workflows/migration-gate.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run Room Migration Verification Gate
+        run: python3 LiukoushuiHub/scripts/verify_migrations.py
+      - name: Run Mutation Self-Tests on Migration Gate
+        run: python3 LiukoushuiHub/scripts/selftest_verify_migrations.py
