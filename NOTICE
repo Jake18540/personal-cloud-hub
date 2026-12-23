@@ -1,0 +1,12 @@
+personal-cloud-hub / LiuKoushuiHub
+Copyright (c) 2026 LiuKoushuiHub Contributors
+
+This repository is licensed under the MIT License (see LICENSE).
+
+This project integrates with independent third-party open-source services over
+network APIs and builds on open-source libraries. Full attributions, upstream
+URLs, versions, and SPDX licenses are documented in THIRD_PARTY_NOTICES.md.
+
+Integrated server software (including AGPL-3.0 and GPL-3.0 projects such as
+Vikunja, VanBlog, and Vaultwarden) is NOT vendored or distributed in this
+repository and remains governed by each project's own license.

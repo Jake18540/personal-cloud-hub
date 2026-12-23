@@ -111,6 +111,15 @@ This strips private operational archives, replaces personal deployment identifie
 - Report security issues privately per [SECURITY.md](./SECURITY.md).
 - Participation is governed by [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
 
+## Acknowledgments & Related Open-Source Projects / 致谢与关联开源项目
+
+This project integrates with and builds upon outstanding open-source software, including:
+
+- **Self-Hosted Ecosystem (external, not bundled)**: [Vikunja](https://github.com/go-vikunja/vikunja) (`AGPL-3.0`), [VanBlog](https://github.com/Mereithhh/vanblog) (`GPL-3.0`), [Memos](https://github.com/usememos/memos) (`MIT`), [Vaultwarden](https://github.com/dani-garcia/vaultwarden) (`AGPL-3.0`), [Uptime Kuma](https://github.com/louislam/uptime-kuma) (`MIT`), [OpenResty](https://github.com/openresty/openresty) (`BSD-2-Clause`), and [rclone](https://github.com/rclone/rclone) (`MIT`).
+- **Core Libraries & Tooling**: [Kotlin](https://github.com/JetBrains/kotlin), [Jetpack Compose / Room / Glance](https://github.com/androidx/androidx), [Dagger Hilt](https://github.com/google/dagger), [JetBrains Koog](https://github.com/JetBrains/koog), [Retrofit](https://github.com/square/retrofit), [OkHttp](https://github.com/square/okhttp), [Ktor](https://github.com/ktorio/ktor), [Coil](https://github.com/coil-kt/coil), [multiplatform-markdown-renderer](https://github.com/mikepenz/multiplatform-markdown-renderer), [LuaJIT](https://github.com/LuaJIT/LuaJIT), [lua-cjson](https://github.com/openresty/lua-cjson), and [lua-resty-http](https://github.com/ledgetech/lua-resty-http).
+
+For the complete versioned dependency and license matrix, see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) and [NOTICE](./NOTICE).
+
 ## License / 开源协议
 
 Released under the [MIT License](./LICENSE).
