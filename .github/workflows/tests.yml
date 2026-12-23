@@ -1,0 +1,48 @@
+name: Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    name: Python Backend & Ops Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run hub-accounts unit tests
+        run: python3 -m unittest discover -s hub-accounts/tests
+      - name: Run ops scripts unit tests
+        run: python3 -m unittest discover -s scripts/tests
+
+  lua-tests:
+    name: OpenResty Lua API Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LuaJIT & lua-cjson
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq luajit lua-cjson
+      - name: Run feedback-api unit tests
+        run: luajit feedback-api/tests/test_parse.lua
+
+  android-unit-tests:
+    name: Android Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run debug unit tests (zero-secret build)
+        working-directory: LiukoushuiHub
+        run: ./gradlew testDebugUnitTest --no-daemon

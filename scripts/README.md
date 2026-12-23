@@ -1,29 +1,29 @@
-# 运维与自动化发布脚本
+# Backup, Telemetry & Ops Scripts
 
-本目录归档云端门户更新、客户端下载页同步、公告推送与反馈快照等自动化脚本。
+Self-hosted operations scripts for atomic backups, offsite sync, recoverability checks, telemetry generation, and API auditing.
 
-## 脚本分类与职责清单
+## Core Operations Scripts
 
-### 1. 发布与门户渲染流水线 (Python)
-由本地发布流水线 `./publish_app.sh` 触发，或在更新门户与公告时独立执行：
+| Script | Purpose | Typical Schedule |
+| --- | --- | --- |
+| `daily_backup.sh` | Atomic daily hot backups (MariaDB + SQLite online backup + dynamic `vanblog-*/data/vanblog.db` tenant discovery), 14-day retention, and offsite sync | `30 3 * * *` |
+| `sync_offsite_backup.py` | Encrypted offsite backup sync via `rclone` (reads `/etc/liukoushui/offsite_backup.conf`, see [`offsite_backup.conf.example`](./offsite_backup.conf.example)) | Invoked by `daily_backup.sh` |
+| `verify_backups.py` | Non-destructive backup verification (`PRAGMA integrity_check` for SQLite, `Dump completed` check for MariaDB, dynamic tenant coverage) | `30 4 * * 0` |
+| `generate_ops_health.py` | Produces read-only `ops_health.json` with load, memory, disk trends, core + `tenant_backups` status, SSL expiry, and verify freshness | `*/2 * * * *` |
+| `audit_api_ops.py` | Periodic API audit log anomaly scan | `*/15 * * * *` |
+| `feedback_snapshot.sh` | Generates cached public feedback JSON snapshot | `*/5 * * * *` |
 
-| 脚本文件 | 作用说明 | 触发时机 / 调用链 |
-|---|---|---|
-| `deploy_app_page.py` | 客户端官网发布单页自动渲染并写入 Halo 数据库 | `./publish_app.sh` 发布新版本时自动调用 |
-| `create_app_page.py` | 读取 `version.json` 生成现代化 M3 风格客户端发布页 HTML | `deploy_app_page.py` 内部模块引用 |
-| `deploy_portal_page.py` | 聚合服务导航门户自动化生成并部署至博客单页 | `./publish_app.sh` 发布新版本时自动调用 |
-| `create_portal_page.py` | 生成聚合服务导航门户（博客、待办、便签、监控）HTML 模板 | `deploy_portal_page.py` 内部模块引用 |
-| `deploy_notice.py` | 向生产环境推送全网弹窗公告或浮条通知（更新 `app/notice.json`） | 发布新版本自动调用，或在紧急维护时手动执行 |
+## Deployment & Page Utilities
 
-### 2. 云端运维守护脚本 (Shell)
-属于服务端常驻运行脚本，用于维持云端接口与公开快照的实时同步：
+- `deploy_vanblog_pages.py` / `build_vanblog_pages_md.py`: Render & publish client download/portal pages into VanBlog.
+- `deploy_notice.py`: Publish remote app announcements (`notice.json`).
+- `generate_version_json.py`: Generate `version.json` with SHA-256 checksums and changelog history.
+- Legacy Halo helpers (`deploy_app_page.py`, `deploy_portal_page.py`, `halo_deploy_utils.py`) are retained for historical reference.
 
-| 脚本文件 | 作用说明 | 部署路径与调度方式 |
-|---|---|---|
-| `feedback_snapshot.sh` | 从本地反馈接口拉取最新反馈并原子落盘至 `/app/feedback.json` | 部署到 VPS 的 `/data/scripts/feedback_snapshot.sh`，由系统 cron 定时任务 (`*/5 * * * *`) 每 5 分钟自动轮询执行 |
+## Tests
 
-> 📌 **服务端三件套协同说明**：
-> `feedback_snapshot.sh` 与本仓库中的 [`nginx/`](../nginx/)（网关反代与频控）、[`feedback-api/`](../feedback-api/)（OpenResty Lua 接口逻辑）共同构成反馈系统的**服务端三件套**：
-> 1. 用户通过 App 提交反馈至 OpenResty 网关（由 `nginx/00-global-limits.conf` 限流保护）；
-> 2. `feedback-api/` Lua 脚本校验合法性并追加保存至服务端本地存储；
-> 3. `feedback_snapshot.sh` 定时生成带 ETag 缓存的脱敏快照 `feedback.json`，供前端或公开只读访问。
+```bash
+python3 -m unittest discover -s scripts/tests -v
+```
+
+Full environment variable reference and cron examples: [`../docs/SELF_HOSTING.md`](../docs/SELF_HOSTING.md).

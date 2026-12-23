@@ -106,6 +106,7 @@ This strips private operational archives, replaces personal deployment identifie
 
 ## Contributing & Security / 贡献与安全
 
+- Read [docs/SELF_HOSTING.md](./docs/SELF_HOSTING.md) for the complete self-hosting & configuration reference.
 - Read [CONTRIBUTING.md](./CONTRIBUTING.md) before opening a pull request.
 - Report security issues privately per [SECURITY.md](./SECURITY.md).
 - Participation is governed by [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).

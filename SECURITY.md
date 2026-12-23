@@ -14,7 +14,7 @@ Please **do not** open a public GitHub issue for suspected security vulnerabilit
 请**不要**在公开 Issue 中披露疑似安全漏洞、鉴权绕过或凭据泄露信息。
 
 Instead, report vulnerabilities privately via:
-- **GitHub Security Advisories** ("Report a vulnerability" under the repository's **Security** tab), or
+- **GitHub Private Vulnerability Reporting**: [Report a vulnerability](https://github.com/your-org/personal-cloud-hub/security/advisories/new) under the repository's **Security** tab, or
 - Email the maintainer directly with a concise description, reproduction steps, and impact assessment.
 
 You can expect an initial acknowledgment within **72 hours** and a remediation timeline once reproduced.

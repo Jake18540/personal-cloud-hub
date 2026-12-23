@@ -1,0 +1,11 @@
+# Copy to /etc/liukoushui/offsite_backup.conf (chmod 600)
+# Configure an encrypted rclone remote first with `rclone config`.
+
+# Name of your rclone remote (for example Cloudflare R2 wrapped with rclone crypt)
+RCLONE_OFFSITE_REMOTE=offsite-crypt
+
+# Destination subpath inside the remote bucket
+RCLONE_OFFSITE_DEST=backups/database
+
+# Remote retention window in days (pruned only after successful sync)
+OFFSITE_RETENTION_DAYS=30

@@ -36,6 +36,7 @@ EMAIL_CODE_MAX_ATTEMPTS = 5
 SESSION_TTL_SECONDS = 30 * 86400
 APPLY_STATUSES = ("pending", "approved", "rejected")
 VALID_USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+ADMIN_USERNAME = os.environ.get("HUB_ACCOUNTS_ADMIN_USER", "LiuKoushui").strip() or "LiuKoushui"
 MAX_AUDIT_ENTRIES = 2000
 MOBILE_ADMIN_PATHS = frozenset({
     "/api/hub-accounts/admin/applications",
@@ -348,7 +349,7 @@ class HubAccountsStore:
             acc["failedAttempts"] = 0
             session_token = self.issue_session_token(username)
             epoch = int(acc.get("sessionEpoch", 0))
-            is_friend = acc.get("accountType") == "friend" and username != "LiuKoushui"
+            is_friend = acc.get("accountType") == "friend" and username != ADMIN_USERNAME
             self._audit("login_ok", username, {})
             self._save()
             result = {
@@ -706,10 +707,10 @@ class HubAccountsStore:
         with self._lock:
             accounts = self._data.get("accounts", {})
             out: list[dict] = []
-            for uname in sorted(accounts.keys(), key=lambda u: (0 if u == "LiuKoushui" else 1, u.lower())):
+            for uname in sorted(accounts.keys(), key=lambda u: (0 if u == ADMIN_USERNAME else 1, u.lower())):
                 acc = accounts[uname] or {}
                 cfg = acc.get("brandConfig") or {}
-                is_friend = acc.get("accountType") == "friend" and uname != "LiuKoushui"
+                is_friend = acc.get("accountType") == "friend" and uname != ADMIN_USERNAME
                 services = sorted((acc.get("serviceCredentials") or {}).keys())
                 domain = f"{uname}.example.com" if is_friend else "example.com"
                 out.append({
@@ -838,7 +839,7 @@ class HubAccountsStore:
             stored_hash = str(acc.get("mainTodoTokenHash") or "")
             if not stored_hash or not hmac.compare_digest(stored_hash, digest):
                 return ""
-        return self.get_service_credential("LiuKoushui", "vikunja")
+        return self.get_service_credential(ADMIN_USERNAME, "vikunja")
 
     def features_for(self, username: str) -> dict:
         with self._lock:
@@ -926,7 +927,7 @@ class HubAccountsHandler(BaseHTTPRequestHandler):
         actor = self._auth_user()
         if not actor or self.store is None:
             return False
-        if not (actor == "LiuKoushui" and self.store.feature_allowed(actor, "ops")):
+        if not (actor == ADMIN_USERNAME and self.store.feature_allowed(actor, "ops")):
             return False
         if self.rate_limiter is not None and not self.rate_limiter.allow(f"admin:{self._client_ip()}"):
             return False
@@ -1211,7 +1212,7 @@ class HubAccountsHandler(BaseHTTPRequestHandler):
             if not self._is_admin(route):
                 return self._send(403, {"ok": False, "error": "forbidden"})
             target_user = str(body.get("username", "") or "").strip()
-            if target_user == "LiuKoushui":
+            if target_user == ADMIN_USERNAME:
                 return self._send(400, {"ok": False, "error": "cannot_delete_main_account"})
             reclaim_flag = body.get("reclaim")
             should_reclaim = self.enable_provisioning if reclaim_flag is None else bool(reclaim_flag)
@@ -1247,9 +1248,9 @@ class HubAccountsHandler(BaseHTTPRequestHandler):
                 if acct_type != "admin" and acc.get("allowMainTodo", True) is False:
                     return self._send(403, {"ok": False, "error": "main_db_forbidden"})
                 # #128：主账号仍直接返回真实主库 tk_；授权的非主账号签发专属可吊销委托令牌 hubmt_<user>_<hex>
-                main_token = self.store.get_service_credential("LiuKoushui", "vikunja")
+                main_token = self.store.get_service_credential(ADMIN_USERNAME, "vikunja")
                 if main_token:
-                    if actor == "LiuKoushui" or acct_type == "admin":
+                    if actor == ADMIN_USERNAME or acct_type == "admin":
                         with self.store._lock:
                             self.store._audit("todo_main_token_issued", actor, {"shared": True, "acctType": acct_type})
                             self.store._save()
