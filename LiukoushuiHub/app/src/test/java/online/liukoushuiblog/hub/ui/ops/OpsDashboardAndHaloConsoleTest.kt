@@ -148,13 +148,13 @@ class OpsDashboardAndHaloConsoleTest {
     @Test
     fun `HaloConsole baseUrl and host whitelist respect configured blogUrl (2026-12-07 W4)`() {
         assertEquals(
-            "https://blog.example.com",
-            resolveBlogConsoleBaseUrl("https://blog.example.com/")
+            "https://blog.example.net",
+            resolveBlogConsoleBaseUrl("https://blog.example.net/")
         )
-        assertTrue(isAllowedConsoleHost("https://blog.example.com/console/posts", "https://blog.example.com/"))
-        assertTrue(isAllowedConsoleHost("https://cdn.blog.example.com/a.png", "https://blog.example.com"))
-        assertTrue(isAllowedConsoleHost("https://example.com/console", "https://blog.example.com"))
-        assertFalse(isAllowedConsoleHost("https://evil.example.com/phish", "https://blog.example.com"))
+        assertTrue(isAllowedConsoleHost("https://blog.example.net/console/posts", "https://blog.example.net/"))
+        assertTrue(isAllowedConsoleHost("https://cdn.blog.example.net/a.png", "https://blog.example.net"))
+        assertTrue(isAllowedConsoleHost("https://example.com/console", "https://blog.example.net"))
+        assertFalse(isAllowedConsoleHost("https://evil.example.org/phish", "https://blog.example.net"))
 
         val html = buildVanBlogBootstrapHtml(
             startUrl = "https://example.com/admin",

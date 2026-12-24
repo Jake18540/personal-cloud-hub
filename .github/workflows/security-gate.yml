@@ -15,7 +15,7 @@ jobs:
     name: Source & Report Credential Scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Scan codebase and reports for sensitive credentials
         run: |
           echo "Scanning source code and audit reports for credential patterns..."
