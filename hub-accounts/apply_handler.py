@@ -192,6 +192,14 @@ def _vanblog_browser_password(username: str, password: str) -> str:
     return sha(u + sha(inner + sha(u)))
 
 
+def _issue_long_lived_vanblog_token(base: str, jwt: str, name: str = "hub-app") -> tuple[str, dict]:
+    """用登录 JWT 换取 VanBlog 长期命名 API token，禁止静默回退短期 JWT。"""
+    tst, tbody = _http_json("POST", f"{base}/api/admin/token", {"name": name}, {"token": jwt})
+    tdata = tbody.get("data") if isinstance(tbody, dict) else None
+    api_tok = tdata.strip() if isinstance(tdata, str) else str((tdata or {}).get("token") or "").strip()
+    return api_tok, {"status": tst, "body": tbody}
+
+
 def _provision_vanblog_init_and_token(
     store: hub.HubAccountsStore,
     username: str,
@@ -256,12 +264,17 @@ def _provision_vanblog_init_and_token(
     jwt = str((lbody.get("data") or {}).get("token") or lbody.get("token") or "")
     if lst not in (200, 201) or not jwt:
         return {"ok": False, "init_status": ist, "login_status": lst, "init_detail": ibody, "login_detail": lbody}
-    tst, tbody = _http_json("POST", f"{base}/api/admin/token", {"name": "hub-app"}, {"token": jwt})
-    tdata = tbody.get("data") if isinstance(tbody, dict) else None
-    api_tok = tdata.strip() if isinstance(tdata, str) else str((tdata or {}).get("token") or "")
-    final_tok = api_tok or jwt
-    store.set_service_credential(username, "vanblog", final_tok)
-    return {"ok": True, "init_status": ist, "api_token": bool(api_tok)}
+    api_tok, tok_meta = _issue_long_lived_vanblog_token(base, jwt, name="hub-app")
+    if not api_tok:
+        return {
+            "ok": False,
+            "error": "vanblog_long_lived_token_failed",
+            "init_status": ist,
+            "token_status": tok_meta.get("status"),
+            "token_detail": tok_meta.get("body"),
+        }
+    store.set_service_credential(username, "vanblog", api_tok)
+    return {"ok": True, "init_status": ist, "api_token": True}
 
 
 def _read_store_admin_token(store: hub.HubAccountsStore, service: str) -> str:

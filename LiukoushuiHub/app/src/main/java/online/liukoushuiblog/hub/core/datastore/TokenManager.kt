@@ -11,7 +11,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -23,6 +26,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import online.liukoushuiblog.hub.core.common.AppConfig
 import online.liukoushuiblog.hub.core.security.HubAccountVault
+import online.liukoushuiblog.hub.core.security.HubAuthEvent
 import online.liukoushuiblog.hub.core.security.HubServiceTokens
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -177,6 +181,8 @@ open class TokenManager private constructor(
     private val _aiBaseUrlState = MutableStateFlow(AppConfig.DEFAULT_AI_BASE_URL)
     private val _deepSeekModelState = MutableStateFlow(AppConfig.DEFAULT_AI_MODEL)
     private val _memosTokenOverrideState = MutableStateFlow("")
+    private val _authEvents = MutableSharedFlow<HubAuthEvent>(extraBufferCapacity = 4)
+    val authEvents: SharedFlow<HubAuthEvent> = _authEvents.asSharedFlow()
 
     init {
         instance = this
@@ -522,6 +528,22 @@ open class TokenManager private constructor(
         val updated = cur.copy(vanblogToken = clean)
         vault.updateTokens(updated)
         applyUnlockedTokens(updated)
+    }
+
+    /** VanBlog 管理端返回 401 或后台重入失败时清除过期凭据并通知界面提示。 */
+    open fun clearExpiredVanBlogToken() {
+        val hadToken = cachedVanBlogToken.isNotBlank() ||
+            (vault?.getUnlockedTokensOrNull()?.vanblogToken?.isNotBlank() == true)
+        cachedVanBlogToken = ""
+        _vanBlogTokenState.value = ""
+        vault?.getUnlockedTokensOrNull()?.let { cur ->
+            if (cur.vanblogToken.isNotBlank()) {
+                vault.updateTokens(cur.copy(vanblogToken = ""))
+            }
+        }
+        if (hadToken) {
+            _authEvents.tryEmit(HubAuthEvent.VanBlogTokenExpired)
+        }
     }
 
     /** 私有待办库默认项目 id：todo_login 返回后保存，建单时作为 projectId。 */

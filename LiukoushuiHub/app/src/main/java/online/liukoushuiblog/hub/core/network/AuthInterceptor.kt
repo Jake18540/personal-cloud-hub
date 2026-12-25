@@ -100,6 +100,14 @@ class AuthInterceptor @Inject constructor(
             }
         }
 
-        return chain.proceed(requestBuilder.build())
+        val builtRequest = requestBuilder.build()
+        val response = chain.proceed(builtRequest)
+        if (response.code == 401 &&
+            effectiveUrl.encodedPath.startsWith("/api/admin/") &&
+            !builtRequest.header("token").isNullOrBlank()
+        ) {
+            tokenManager.clearExpiredVanBlogToken()
+        }
+        return response
     }
 }

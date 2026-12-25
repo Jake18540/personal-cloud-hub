@@ -28,12 +28,14 @@ import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import online.liukoushuiblog.hub.core.common.AppConfig
 import online.liukoushuiblog.hub.core.datastore.TokenManager
+import online.liukoushuiblog.hub.core.security.HubAuthEvent
 import org.json.JSONObject
 import java.net.URI
 
@@ -72,6 +74,27 @@ internal fun isAllowedConsoleHost(requestUrl: String, configuredBlogUrl: String?
         host == "203.0.113.10" ||
         host == "127.0.0.1" ||
         host == "localhost"
+}
+
+internal enum class VanBlogLoginPageAction {
+    NONE,
+    INJECT_TOKEN_ONCE,
+    EXPIRE_AND_PROMPT
+}
+
+internal fun decideVanBlogLoginPageAction(
+    url: String?,
+    vanblogToken: String,
+    autoAuthRetryCount: Int
+): VanBlogLoginPageAction {
+    if (url?.contains("/user/login") != true || vanblogToken.isBlank()) {
+        return VanBlogLoginPageAction.NONE
+    }
+    return if (autoAuthRetryCount < 1) {
+        VanBlogLoginPageAction.INJECT_TOKEN_ONCE
+    } else {
+        VanBlogLoginPageAction.EXPIRE_AND_PROMPT
+    }
 }
 
 internal fun buildVanBlogBootstrapHtml(startUrl: String, vanblogToken: String): String {
@@ -140,8 +163,22 @@ fun HaloConsoleScreen(
     }
 
     val configuredBlogUrl = remember { TokenManager.instance?.getCachedBlogBaseUrl() }
-    val vanblogToken = remember { TokenManager.instance?.getCachedVanBlogToken()?.trim().orEmpty() }
+    var vanblogToken by remember { mutableStateOf(TokenManager.instance?.getCachedVanBlogToken()?.trim().orEmpty()) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var expiredNotified by remember { mutableStateOf(false) }
     var autoAuthRetryCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        TokenManager.instance?.authEvents?.collect { event ->
+            if (event is HubAuthEvent.VanBlogTokenExpired) {
+                vanblogToken = ""
+                if (!expiredNotified) {
+                    expiredNotified = true
+                    snackbarHostState.showSnackbar("博客凭据已过期，请重新登录后台")
+                }
+            }
+        }
+    }
     val baseUrl = remember(configuredBlogUrl) { resolveBlogConsoleBaseUrl(configuredBlogUrl) }
     val startUrl = remember(baseUrl, initialPath) {
         val path = if (initialPath.startsWith("/")) initialPath else "/$initialPath"
@@ -158,6 +195,7 @@ fun HaloConsoleScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("博客创作与后台") },
@@ -256,21 +294,38 @@ fun HaloConsoleScreen(
                                 currentUrl = url.orEmpty()
                                 CookieManager.getInstance().flush()
 
-                                // 若重定向至 VanBlog Studio 登录页且客户端持有有效 VanBlog凭据，自动注入 localStorage['token'] 并重入后台（最多 1 次，防失效 Token 死循环）
-                                if (vanblogToken.isNotBlank() && url?.contains("/user/login") == true && autoAuthRetryCount < 1) {
-                                    autoAuthRetryCount += 1
-                                    val quotedToken = JSONObject.quote(vanblogToken)
-                                    val quotedTarget = JSONObject.quote(startUrl)
-                                    val vanblogAutoLoginJs = """
-                                        (function() {
-                                            try {
-                                                window.localStorage.setItem('token', $quotedToken);
-                                                window.location.replace($quotedTarget);
-                                            } catch (e) {}
-                                        })()
-                                    """.trimIndent()
-                                    view?.evaluateJavascript(vanblogAutoLoginJs, null)
-                                    return
+                                // 若重定向至 VanBlog Studio 登录页：首次自动注入一次 token；重入仍回到登录页说明凭据已过期，清理并提示用户
+                                when (decideVanBlogLoginPageAction(url, vanblogToken, autoAuthRetryCount)) {
+                                    VanBlogLoginPageAction.INJECT_TOKEN_ONCE -> {
+                                        autoAuthRetryCount += 1
+                                        val quotedToken = JSONObject.quote(vanblogToken)
+                                        val quotedTarget = JSONObject.quote(startUrl)
+                                        val vanblogAutoLoginJs = """
+                                            (function() {
+                                                try {
+                                                    window.localStorage.setItem('token', $quotedToken);
+                                                    window.location.replace($quotedTarget);
+                                                } catch (e) {}
+                                            })()
+                                        """.trimIndent()
+                                        view?.evaluateJavascript(vanblogAutoLoginJs, null)
+                                        return
+                                    }
+                                    VanBlogLoginPageAction.EXPIRE_AND_PROMPT -> {
+                                        view?.evaluateJavascript(
+                                            "(function(){try{window.localStorage.removeItem('token');}catch(e){}})()",
+                                            null
+                                        )
+                                        vanblogToken = ""
+                                        TokenManager.instance?.clearExpiredVanBlogToken()
+                                        if (!expiredNotified) {
+                                            expiredNotified = true
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("博客凭据已过期，请重新登录后台")
+                                            }
+                                        }
+                                    }
+                                    VanBlogLoginPageAction.NONE -> {}
                                 }
 
                                 // 若重定向至旧版 Halo 登录页，自动勾选保持会话 (remember-me)

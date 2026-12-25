@@ -1010,3 +1010,80 @@ class HubAccountsProvisionJobTest(unittest.TestCase):
             apply_handler._provision_ai_gateway_only = orig_ai
             apply_handler._provision_service_accounts = orig_svc
             apply_handler._provision_memos_only = orig_memos
+
+    def test_is_jwt_expired_and_login_filters_expired_vanblog_token(self):
+        import json
+
+        def _fake_jwt(exp: int) -> str:
+            hdr = base64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').decode().rstrip("=")
+            body = base64.urlsafe_b64encode(json.dumps({"sub": 0, "exp": exp}).encode()).decode().rstrip("=")
+            return f"{hdr}.{body}.sig"
+
+        now = 1_800_000_000
+        expired_jwt = _fake_jwt(now - 60)
+        valid_jwt = _fake_jwt(now + 3600)
+
+        self.assertTrue(server.is_jwt_expired(expired_jwt, now_ts=now))
+        self.assertFalse(server.is_jwt_expired(valid_jwt, now_ts=now))
+        self.assertFalse(server.is_jwt_expired("opaque-non-jwt-token", now_ts=now))
+
+        store = server.HubAccountsStore(
+            Path(self.tmp.name) / "vb_exp_accounts.json",
+            os.urandom(32),
+            now=lambda: now,
+        )
+        store.provision_account("vbuser", "StrongPass!1", {"vanblog": expired_jwt})
+        res_exp = store.login("vbuser", "StrongPass!1")
+        self.assertTrue(res_exp["ok"])
+        self.assertNotIn("vanblogToken", res_exp)
+        actions = [e.get("action") for e in store._data.get("audit", [])]
+        self.assertIn("vanblog_token_expired", actions)
+
+        store.set_service_credential("vbuser", "vanblog", valid_jwt)
+        res_ok = store.login("vbuser", "StrongPass!1")
+        self.assertTrue(res_ok["ok"])
+        self.assertEqual(valid_jwt, res_ok.get("vanblogToken"))
+
+    def test_provision_vanblog_rejects_short_lived_jwt_fallback(self):
+        import apply_handler
+
+        self.store.provision_account("vb_new", "StrongPass!1", {})
+        orig_http = apply_handler._http_json
+        try:
+            # 模拟 /api/admin/token 未返回长期 token：不得静默保存短期 jwt
+            def _mock_fail(method, url, payload=None, headers=None):
+                if url.endswith("/api/admin/init"):
+                    return 200, {"ok": True}
+                if url.endswith("/api/admin/auth/login"):
+                    return 200, {"data": {"token": "short-lived-jwt"}}
+                if url.endswith("/api/admin/token"):
+                    return 500, {"error": "boom"}
+                return 404, {}
+
+            apply_handler._http_json = _mock_fail
+            res_fail = apply_handler._provision_vanblog_init_and_token(
+                self.store, "vb_new", "StrongPass!1", "VB", 3105, "vb.example.com", {}
+            )
+            self.assertFalse(res_fail["ok"])
+            self.assertEqual("vanblog_long_lived_token_failed", res_fail.get("error"))
+            self.assertEqual("", self.store.get_service_credential("vb_new", "vanblog"))
+
+            # 模拟 /api/admin/token 正常返回长期 token
+            def _mock_ok(method, url, payload=None, headers=None):
+                if url.endswith("/api/admin/init"):
+                    return 200, {"ok": True}
+                if url.endswith("/api/admin/auth/login"):
+                    return 200, {"data": {"token": "short-lived-jwt"}}
+                if url.endswith("/api/admin/token"):
+                    return 200, {"data": {"token": "long-lived-api-tok"}}
+                return 404, {}
+
+            apply_handler._http_json = _mock_ok
+            res_ok = apply_handler._provision_vanblog_init_and_token(
+                self.store, "vb_new", "StrongPass!1", "VB", 3105, "vb.example.com", {}
+            )
+            self.assertTrue(res_ok["ok"])
+            self.assertTrue(res_ok["api_token"])
+            self.assertEqual("long-lived-api-tok", self.store.get_service_credential("vb_new", "vanblog"))
+        finally:
+            apply_handler._http_json = orig_http

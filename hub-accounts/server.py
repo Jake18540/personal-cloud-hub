@@ -48,6 +48,26 @@ MOBILE_ADMIN_PATHS = frozenset({
 DELEGATED_MAIN_TODO_PREFIX = "hubmt_"
 
 
+def is_jwt_expired(token: str, now_ts: float | None = None, leeway_seconds: int = 30) -> bool:
+    """判断 JWT 是否已过期（含 leeway）。非 JWT 或缺少数值 exp 时返回 False。"""
+    parts = (token or "").strip().split(".")
+    if len(parts) != 3:
+        return False
+    try:
+        seg = parts[1]
+        padded = seg + "=" * (-len(seg) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        if not isinstance(payload, dict):
+            return False
+        exp = payload.get("exp")
+        if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+            return False
+        ref_now = time.time() if now_ts is None else float(now_ts)
+        return float(exp) <= ref_now + leeway_seconds
+    except Exception:
+        return False
+
+
 def validate_password_policy(password: str) -> str | None:
     """统一密码策略校验（8–128 字符，非纯空白）。合规返回 None，否则返回错误码。"""
     if not isinstance(password, str) or not password.strip():
@@ -367,7 +387,11 @@ class HubAccountsStore:
                 result["memosToken"] = memos_token
             vanblog_token = self.get_service_credential(username, "vanblog")
             if vanblog_token:
-                result["vanblogToken"] = vanblog_token
+                if is_jwt_expired(vanblog_token, now_ts=self.now()):
+                    self._audit("vanblog_token_expired", username, {})
+                    self._save()
+                else:
+                    result["vanblogToken"] = vanblog_token
             # 用户反馈：之前新账号登录后博客/日记都是直接登录态 → 登录回传这两个板块凭据（其余板块仍板块内登录）
             return result
 

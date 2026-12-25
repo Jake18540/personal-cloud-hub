@@ -22,7 +22,9 @@ import online.liukoushuiblog.hub.data.model.VpsHardwareDto
 import online.liukoushuiblog.hub.core.sync.OpsAlertType
 import online.liukoushuiblog.hub.core.sync.OpsHealthAlertEvaluator
 import online.liukoushuiblog.hub.data.repository.OpsRepository
+import online.liukoushuiblog.hub.ui.blog.VanBlogLoginPageAction
 import online.liukoushuiblog.hub.ui.blog.buildVanBlogBootstrapHtml
+import online.liukoushuiblog.hub.ui.blog.decideVanBlogLoginPageAction
 import online.liukoushuiblog.hub.ui.blog.isAllowedConsoleHost
 import online.liukoushuiblog.hub.ui.blog.resolveBlogConsoleBaseUrl
 import org.junit.Assert.assertEquals
@@ -163,6 +165,26 @@ class OpsDashboardAndHaloConsoleTest {
         assertTrue(html.contains("localStorage.setItem('token'"))
         assertTrue(html.contains("window.location.replace(\"https://example.com/admin\")"))
         assertFalse("特殊字符必须被安全转义以免破坏脚本语法", html.contains("tok'\"<script>)"))
+    }
+
+    @Test
+    fun `decideVanBlogLoginPageAction injects once then expires and prompts`() {
+        assertEquals(
+            VanBlogLoginPageAction.NONE,
+            decideVanBlogLoginPageAction("https://blog.example.net/admin", "tok", 0)
+        )
+        assertEquals(
+            VanBlogLoginPageAction.NONE,
+            decideVanBlogLoginPageAction("https://blog.example.net/user/login", "", 0)
+        )
+        assertEquals(
+            VanBlogLoginPageAction.INJECT_TOKEN_ONCE,
+            decideVanBlogLoginPageAction("https://blog.example.net/user/login", "tok", 0)
+        )
+        assertEquals(
+            VanBlogLoginPageAction.EXPIRE_AND_PROMPT,
+            decideVanBlogLoginPageAction("https://blog.example.net/user/login", "tok", 1)
+        )
     }
 
     @Test
