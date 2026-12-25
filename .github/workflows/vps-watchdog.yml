@@ -57,14 +57,11 @@ jobs:
 
           if [ "$SUCCESS" = "1" ]; then
             if [ "$SEND_TEST" = "true" ] && [ -n "$WECOM_WEBHOOK" ]; then
+              PAYLOAD=$(jq -n --arg url "$KUMA_STATUS_URL" --arg ip "$VPS_IP" \
+                '{msgtype:"markdown",markdown:{content:("### 🟢 Watchdog Check OK\n> **Target**: \($url)\n> **VPS IP**: `\($ip)`")}}')
               curl -s -X POST "$WECOM_WEBHOOK" \
                 -H "Content-Type: application/json" \
-                -d "{
-                  \"msgtype\": \"markdown\",
-                  \"markdown\": {
-                    \"content\": \"### 🟢 Watchdog Check OK\n> **Target**: $KUMA_STATUS_URL\n> **VPS IP**: \`$VPS_IP\`\"
-                  }
-                }"
+                -d "$PAYLOAD"
             fi
             exit 0
           fi
@@ -81,15 +78,16 @@ jobs:
 
           if [ -n "$WECOM_WEBHOOK" ]; then
             TIME_CST=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')
+            CONTENT="🚨 VPS Watchdog Alert ($TIME_CST)"$'\n'"Target: $KUMA_STATUS_URL"$'\n'"IP: $VPS_IP"$'\n'"Diagnosis: $DIAGNOSIS"
+            if [ -n "$MENTION_MOBILE" ]; then
+              PAYLOAD=$(jq -n --arg c "$CONTENT" --arg m "$MENTION_MOBILE" \
+                '{msgtype:"text",text:{content:$c,mentioned_mobile_list:[$m]}}')
+            else
+              PAYLOAD=$(jq -n --arg c "$CONTENT" '{msgtype:"text",text:{content:$c}}')
+            fi
             curl -s -X POST "$WECOM_WEBHOOK" \
               -H "Content-Type: application/json" \
-              -d "{
-                \"msgtype\": \"text\",
-                \"text\": {
-                  \"content\": \"🚨 VPS Watchdog Alert ($TIME_CST)\nTarget: $KUMA_STATUS_URL\nIP: $VPS_IP\nDiagnosis: $DIAGNOSIS\",
-                  \"mentioned_mobile_list\": [\"$MENTION_MOBILE\"]
-                }
-              }"
+              -d "$PAYLOAD"
           else
             echo "❌ $DIAGNOSIS"
           fi

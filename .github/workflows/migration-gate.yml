@@ -6,6 +6,9 @@ on:
     paths:
       - 'LiukoushuiHub/app/src/main/java/online/liukoushuiblog/hub/core/database/**'
       - 'LiukoushuiHub/app/schemas/**'
+      - 'LiukoushuiHub/app/build.gradle.kts'
+      - 'LiukoushuiHub/gradle/libs.versions.toml'
+      - 'LiukoushuiHub/app/proguard-rules.pro'
       - 'LiukoushuiHub/scripts/verify_migrations.py'
       - 'LiukoushuiHub/scripts/selftest_verify_migrations.py'
       - 'publish_app.sh'
@@ -15,6 +18,9 @@ on:
     paths:
       - 'LiukoushuiHub/app/src/main/java/online/liukoushuiblog/hub/core/database/**'
       - 'LiukoushuiHub/app/schemas/**'
+      - 'LiukoushuiHub/app/build.gradle.kts'
+      - 'LiukoushuiHub/gradle/libs.versions.toml'
+      - 'LiukoushuiHub/app/proguard-rules.pro'
       - 'LiukoushuiHub/scripts/verify_migrations.py'
       - 'LiukoushuiHub/scripts/selftest_verify_migrations.py'
       - 'publish_app.sh'

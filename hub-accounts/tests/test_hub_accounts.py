@@ -635,7 +635,12 @@ class HubAccountsSecurityAndConcurrencyTest(unittest.TestCase):
         self.assertTrue(self.store.submit_application("friend_apply", "icon@example.com", "MyHub", "#4F6BFF", bu_ok["iconPath"], "test")["ok"])
         acode, aout = apply_handler.approve_application(self.store, "icon@example.com", run=False)
         self.assertEqual(0, acode)
+        self.assertTrue(aout.get("dryRun"))
         self.assertGreaterEqual(aout["steps"][1]["port"], 3101)
+        # #135: dry-run 不得把申请状态改为 approved
+        app_after = next(a for a in self.store.list_applications() if a["email"] == "icon@example.com")
+        self.assertEqual("pending", app_after["status"])
+        self.assertFalse(self.store.has_account("friend_apply"))
         apply_src = (Path(__file__).resolve().parent.parent / "apply_handler.py").read_text(encoding="utf-8")
         self.assertIn("mereith/van-blog:latest", apply_src)
         self.assertIn("hub-tenant-{domain}.conf", apply_src)
@@ -1085,5 +1090,63 @@ class HubAccountsProvisionJobTest(unittest.TestCase):
             self.assertTrue(res_ok["ok"])
             self.assertTrue(res_ok["api_token"])
             self.assertEqual("long-lived-api-tok", self.store.get_service_credential("vb_new", "vanblog"))
+        finally:
+            apply_handler._http_json = orig_http
+
+    def test_admin_username_config_propagates_to_reclaim_and_apply(self):
+        import apply_handler
+        import reclaim_handler
+
+        orig_admin = server.ADMIN_USERNAME
+        server.ADMIN_USERNAME = "customadmin"
+        try:
+            st = server.HubAccountsStore(Path(self.tmp.name) / "adm.json", os.urandom(32))
+            st.provision_account("customadmin", "StrongPass!1", {"memos": "pat-custom-admin"}, account_type="admin")
+            st.provision_account("LiuKoushui", "StrongPass!1", {}, account_type="friend")
+            self.assertEqual("pat-custom-admin", apply_handler._read_store_admin_token(st, "memos"))
+            rc_admin, out_admin = reclaim_handler.reclaim_account(st, "customadmin", run=False, env={})
+            self.assertEqual(1, rc_admin)
+            self.assertEqual("cannot_delete_main_account", out_admin.get("error"))
+            rc_other, out_other = reclaim_handler.reclaim_account(st, "LiuKoushui", run=False, env={})
+            self.assertEqual(0, rc_other)
+            self.assertTrue(out_other.get("ok"))
+        finally:
+            server.ADMIN_USERNAME = orig_admin
+
+    def test_reserved_username_and_memos_409_admin_guard(self):
+        import apply_handler
+
+        st = server.HubAccountsStore(Path(self.tmp.name) / "sec.json", os.urandom(32))
+        code = st.request_email_code("r@example.com", "apply")
+        self.assertTrue(st.verify_email_code("r@example.com", code, expected_purpose="apply"))
+        self.assertEqual("reserved_prefix", st.submit_application("admin", "r@example.com", "X", "#112233")["error"])
+        self.assertEqual("invalid username", st.submit_application("-bad", "r@example.com", "X", "#112233")["error"])
+        # 未知账号 features_for fail-closed
+        self.assertFalse(st.features_for("nobody")["ops"])
+        self.assertFalse(st.features_for("nobody")["notifications"])
+
+        # email_codes 按 purpose 隔离，不互相覆盖
+        c_apply = st.request_email_code("iso@example.com", "apply")
+        c_reset = st.request_email_code("iso@example.com", "reset")
+        self.assertTrue(st.verify_email_code("iso@example.com", c_apply, expected_purpose="apply"))
+        self.assertTrue(st.verify_email_code("iso@example.com", c_reset, expected_purpose="reset"))
+
+        # Memos 409 遇到 ADMIN 角色时拒绝重置密码
+        orig_http = apply_handler._http_json
+        called_methods = []
+        try:
+            def _mock_409(method, url, payload=None, headers=None):
+                called_methods.append((method, url))
+                if method == "POST" and url.endswith("/api/v1/users"):
+                    return 409, {"message": "exists"}
+                if method == "GET" and "/api/v1/users/someone" in url:
+                    return 200, {"username": "someone", "role": "ADMIN", "email": "admin@example.com"}
+                return 500, {}
+
+            apply_handler._http_json = _mock_409
+            res = apply_handler._provision_memos_only(st, "someone", "f@example.com", "StrongPass!1", {"MEMOS_ADMIN_TOKEN": "adm"})
+            self.assertFalse(res["memos"]["ok"])
+            self.assertEqual("memos_username_conflict_protected", res["memos"].get("error"))
+            self.assertFalse(any(m == "PATCH" for m, _ in called_methods))
         finally:
             apply_handler._http_json = orig_http

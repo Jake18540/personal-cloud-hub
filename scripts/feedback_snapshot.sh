@@ -67,12 +67,16 @@ if os.path.exists(out_file):
         print(f"[WARN] 强制模式下忽略损坏的既有快照 ({out_file}): {e}")
 
 # 2. 循环遍历游标抓取全量反馈
-ctx = ssl.create_default_context()
-ctx.check_hostname = False
-ctx.verify_mode = ssl.CERT_NONE
-
 base_url = os.getenv("FEEDBACK_SNAPSHOT_URL", "https://127.0.0.1/api/public/feedback")
+parsed_base = urllib.parse.urlsplit(base_url)
+is_loopback = parsed_base.hostname in ("127.0.0.1", "::1", "localhost")
+ctx = ssl.create_default_context()
+if is_loopback and os.getenv("FEEDBACK_SNAPSHOT_INSECURE_LOCAL", "0") == "1":
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+
 cursor = None
+seen_cursors = set()
 all_items = []
 seen_ids = set()
 latest_updated = "1970-01-01T00:00:00Z"
@@ -116,6 +120,8 @@ while page_round < max_pages:
         sys.exit(1)
 
     for item in items:
+        if not isinstance(item, dict):
+            continue
         item_id = item.get("id")
         if item_id and item_id not in seen_ids:
             seen_ids.add(item_id)
@@ -130,6 +136,10 @@ while page_round < max_pages:
     if not next_cursor:
         reached_end = True
         break
+    if next_cursor in seen_cursors:
+        print(f"[FATAL] 检测到重复分页游标，拒绝死循环: {next_cursor}")
+        sys.exit(3)
+    seen_cursors.add(next_cursor)
     cursor = next_cursor
 
 if not reached_end and page_round >= max_pages:

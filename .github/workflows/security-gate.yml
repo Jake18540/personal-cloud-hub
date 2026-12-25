@@ -19,8 +19,8 @@ jobs:
       - name: Scan codebase and reports for sensitive credentials
         run: |
           echo "Scanning source code and audit reports for credential patterns..."
-          PATTERN='(tk_[0-9a-f]{20,}|sk-[A-Za-z0-9_-]{20,}|pat_[A-Za-z0-9._-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
-          MATCHES=$(git grep -EI "$PATTERN" -- 'LiukoushuiHub/app/src/main/' 'review-reports/' 'DEVELOPMENT_HANDOVER.md' 'publish_app.sh' 'nginx/' '.agents/' ':!*.example' || true)
+          PATTERN='(tk_[0-9a-fA-F]{20,}|sk-[A-Za-z0-9_-]{20,}|pat_[A-Za-z0-9._-]{20,}|re_[A-Za-z0-9_]{20,}|ya29\.[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|hubmt_[A-Za-z0-9_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
+          MATCHES=$(git grep -EI "$PATTERN" -- 'LiukoushuiHub/app/src/main/' 'review-reports/' 'DEVELOPMENT_HANDOVER.md' 'publish_app.sh' 'nginx/' 'hub-accounts/' 'feedback-api/' 'notice-admin/' 'scripts/' '.agents/' ':!*.example' ':!*test*' || true)
           if [ -n "$MATCHES" ]; then
             echo "❌ [Security Gate] Found potential hardcoded credentials:"
             echo "$MATCHES"

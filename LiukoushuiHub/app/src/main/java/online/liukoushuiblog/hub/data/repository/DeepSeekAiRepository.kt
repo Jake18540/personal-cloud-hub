@@ -1030,11 +1030,12 @@ class DeepSeekAiRepository private constructor(
         internal fun decodeStreamingFragment(
             fragment: String,
             jsonParser: Json = DEFAULT_JSON,
-            now: LocalDateTime = LocalDateTime.now()
+            now: LocalDateTime = LocalDateTime.now(),
+            allowBatchFallback: Boolean = true
         ): List<AiParsedTodoItem> {
             val trimmed = fragment.trim()
             if (trimmed.isBlank()) return emptyList()
-            if (trimmed.contains("\"items\"") || trimmed.contains("\"tasks\"")) {
+            if (allowBatchFallback && (trimmed.contains("\"items\"") || trimmed.contains("\"tasks\""))) {
                 return parseQuickTodoBatchPayload(trimmed, jsonParser, now)
             }
             val compact = runCatching {
@@ -1136,10 +1137,10 @@ class DeepSeekAiRepository private constructor(
                 }
             }
 
-            // 兼容 NDJSON 多行独立对象文本兜底解析
+            // 兼容 NDJSON 多行独立对象文本兜底解析（禁用批次递归避免 StackOverflowError）
             val ndjsonBuffer = StringBuilder(stripMarkdownCodeFence(rawText))
             val objs = drainCompleteJsonObjects(ndjsonBuffer)
-            return objs.flatMap { obj -> decodeStreamingFragment(obj, jsonParser, now) }
+            return objs.flatMap { obj -> decodeStreamingFragment(obj, jsonParser, now, allowBatchFallback = false) }
         }
 
         internal fun applyCharacterBudget(

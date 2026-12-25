@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import html as _html
 import http.cookiejar
 import json
 import os
@@ -35,28 +36,27 @@ VANBLOG_BASE_PORT = int(os.environ.get("HUB_VANBLOG_BASE_PORT", "3101"))
 
 
 def _load_env() -> dict[str, str]:
-    env_path = Path(os.environ.get("HUB_ACCOUNTS_ENV_FILE", "/etc/hub-accounts/hub-accounts.env"))
-    env: dict[str, str] = {}
-    if env_path.exists():
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            if "=" in line and not line.lstrip().startswith("#"):
-                k, v = line.split("=", 1)
-                clean_v = v.strip()
-                if len(clean_v) >= 2 and clean_v[0] == clean_v[-1] and clean_v[0] in ('"', "'"):
-                    clean_v = clean_v[1:-1]
-                env[k.strip()] = clean_v
-    for k, v in os.environ.items():
-        clean_v = v.strip()
-        if len(clean_v) >= 2 and clean_v[0] == clean_v[-1] and clean_v[0] in ('"', "'"):
-            clean_v = clean_v[1:-1]
-        env.setdefault(k, clean_v)
-    return env
+    return hub.load_env_file()
 
 
 def _load_store(env: dict[str, str]) -> hub.HubAccountsStore:
-    master = env.get("HUB_ACCOUNTS_MASTER_KEY", "")
+    master = (env.get("HUB_ACCOUNTS_MASTER_KEY") or "").strip()
+    if not master:
+        raise SystemExit("HUB_ACCOUNTS_MASTER_KEY must be non-empty")
     data_file = env.get("HUB_ACCOUNTS_DATA_FILE", "/data/hub-accounts/accounts.json")
     return hub.HubAccountsStore(Path(data_file), hub._unb64(master))
+
+
+def _read_available_memory_mb() -> int:
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    kb = int(line.split()[1])
+                    return kb // 1024
+    except Exception:
+        return 0
+    return 0
 
 
 def _http_json(method: str, url: str, body: dict | None = None, headers: dict[str, str] | None = None) -> tuple[int, dict]:
@@ -86,15 +86,17 @@ def _is_local_port_bound(port: int) -> bool:
         return False
 
 
-def _allocate_tenant_port(store: hub.HubAccountsStore, username: str) -> int:
+def _allocate_tenant_port(store: hub.HubAccountsStore, username: str, env: dict[str, str] | None = None) -> int:
     used_ports: set[int] = set()
-    for acc_name, acc in store._data.get("accounts", {}).items():
-        p = int(acc.get("vanblogPort") or 0)
-        if acc_name == username and p > 0:
-            return p
-        if p > 0:
-            used_ports.add(p)
-    port = VANBLOG_BASE_PORT
+    with store._lock:
+        for acc_name, acc in store._data.get("accounts", {}).items():
+            p = int(acc.get("vanblogPort") or 0)
+            if acc_name == username and p > 0:
+                return p
+            if p > 0:
+                used_ports.add(p)
+    base_port = int((env or {}).get("HUB_VANBLOG_BASE_PORT", str(VANBLOG_BASE_PORT)))
+    port = base_port
     while port in used_ports or _is_local_port_bound(port):
         port += 1
     return port
@@ -102,7 +104,9 @@ def _allocate_tenant_port(store: hub.HubAccountsStore, username: str) -> int:
 
 def _provision_vanblog_and_nginx(username: str, port: int, env: dict[str, str]) -> dict:
     domain = f"{username}.example.com"
-    app_dir = VANBLOG_APPS_DIR / f"vanblog-{username}"
+    apps_dir = Path(env.get("HUB_VANBLOG_APPS_DIR", str(VANBLOG_APPS_DIR)))
+    nginx_dir = Path(env.get("HUB_NGINX_TENANT_DIR", str(NGINX_TENANT_DIR)))
+    app_dir = apps_dir / f"vanblog-{username}"
     (app_dir / "data").mkdir(parents=True, exist_ok=True)
     vanblog_image = env.get("VANBLOG_DOCKER_IMAGE", "mereith/van-blog:latest")
     docker_cmd = [
@@ -120,10 +124,15 @@ def _provision_vanblog_and_nginx(username: str, port: int, env: dict[str, str]) 
     if inspect.returncode != 0:
         run_res = subprocess.run(docker_cmd, capture_output=True, text=True)
         if run_res.returncode != 0:
-            return {"ok": False, "step": "docker_run", "detail": (run_res.stdout + run_res.stderr)[-300:]}
+            err_msg = (run_res.stdout + run_res.stderr)[-300:]
+            return {"ok": False, "step": "docker_run", "error": err_msg, "detail": err_msg}
+    else:
+        state_res = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", f"vanblog-{username}"], capture_output=True, text=True)
+        if state_res.returncode == 0 and state_res.stdout.strip() != "true":
+            subprocess.run(["docker", "start", f"vanblog-{username}"], capture_output=True, text=True)
 
-    NGINX_TENANT_DIR.mkdir(parents=True, exist_ok=True)
-    conf_path = NGINX_TENANT_DIR / f"hub-tenant-{domain}.conf"
+    nginx_dir.mkdir(parents=True, exist_ok=True)
+    conf_path = nginx_dir / f"hub-tenant-{domain}.conf"
     prev_conf = conf_path.read_text(encoding="utf-8") if conf_path.exists() else None
     conf_path.write_text(
         f"""server {{
@@ -161,14 +170,25 @@ server {{
             conf_path.write_text(prev_conf, encoding="utf-8")
         else:
             conf_path.unlink(missing_ok=True)
-        return {"ok": False, "step": "nginx_test", "detail": (t_res.stdout + t_res.stderr)[-300:]}
+        err_msg = (t_res.stdout + t_res.stderr)[-300:]
+        return {"ok": False, "step": "nginx_test", "error": err_msg, "detail": err_msg}
     r_res = subprocess.run(["docker", "exec", nginx_container, "nginx", "-s", "reload"], capture_output=True, text=True)
     if r_res.returncode != 0:
-        return {"ok": False, "step": "nginx_reload", "detail": (r_res.stdout + r_res.stderr)[-300:]}
+        if prev_conf is not None:
+            conf_path.write_text(prev_conf, encoding="utf-8")
+        else:
+            conf_path.unlink(missing_ok=True)
+        err_msg = (r_res.stdout + r_res.stderr)[-300:]
+        return {"ok": False, "step": "nginx_reload", "error": err_msg, "detail": err_msg}
 
     dns_res = {"ok": False, "skipped": True}
     if env.get("CLOUDFLARE_API_TOKEN") and env.get("CLOUDFLARE_ZONE_ID"):
-        dns_res = cloudflare_dns.ensure_record("A", domain, env.get("VPS_PUBLIC_IP", cloudflare_dns.DEFAULT_IP))
+        try:
+            dns_res = cloudflare_dns.ensure_record("A", domain, env.get("VPS_PUBLIC_IP", cloudflare_dns.DEFAULT_IP))
+        except Exception as e:  # noqa: BLE001
+            dns_res = {"ok": False, "error": str(e)[:160]}
+        if not dns_res.get("ok"):
+            return {"ok": False, "step": "dns", "error": str(dns_res.get("error") or dns_res)[:200], "dns": dns_res}
     return {"ok": True, "domain": domain, "port": port, "dns": dns_res}
 
 
@@ -280,10 +300,9 @@ def _provision_vanblog_init_and_token(
 def _read_store_admin_token(store: hub.HubAccountsStore, service: str) -> str:
     try:
         with store._lock:
-            return store.get_service_credential("LiuKoushui", service)
+            return store.get_service_credential(hub.ADMIN_USERNAME, service)
     except Exception:
         return ""
-    return ""
 
 
 def _vikunja_find_uid_and_enable(vik_bin: Path, username: str) -> str:
@@ -378,9 +397,11 @@ def _provision_service_accounts(store: hub.HubAccountsStore, username: str, emai
         try:
             cj = http.cookiejar.CookieJar()
             opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
-            opener.open(f"{magpie_web}/?k={urllib.parse.quote(magpie_web_key)}", timeout=10).read()
+            with opener.open(f"{magpie_web}/?k={urllib.parse.quote(magpie_web_key)}", timeout=10) as resp:
+                resp.read()
             key_name = f"hub-{username}"
-            listed = json.loads(opener.open(f"{magpie_web}/api/caller-keys", timeout=10).read().decode("utf-8") or "{}")
+            with opener.open(f"{magpie_web}/api/caller-keys", timeout=10) as resp:
+                listed = json.loads(resp.read().decode("utf-8") or "{}")
             existing = next((k for k in listed.get("keys", []) if k.get("name") == key_name and not k.get("off")), None)
             if not existing:
                 add_req = urllib.request.Request(
@@ -388,7 +409,8 @@ def _provision_service_accounts(store: hub.HubAccountsStore, username: str, emai
                     data=json.dumps({"name": key_name}).encode("utf-8"),
                     method="POST", headers={"Content-Type": "application/json"},
                 )
-                listed = json.loads(opener.open(add_req, timeout=10).read().decode("utf-8") or "{}")
+                with opener.open(add_req, timeout=10) as resp:
+                    listed = json.loads(resp.read().decode("utf-8") or "{}")
                 existing = next((k for k in listed.get("keys", []) if k.get("name") == key_name and not k.get("off")), None)
             if existing and existing.get("id"):
                 copy_req = urllib.request.Request(
@@ -396,7 +418,8 @@ def _provision_service_accounts(store: hub.HubAccountsStore, username: str, emai
                     data=json.dumps({"key": existing["id"]}).encode("utf-8"),
                     method="POST", headers={"Content-Type": "application/json"},
                 )
-                copied = json.loads(opener.open(copy_req, timeout=10).read().decode("utf-8") or "{}")
+                with opener.open(copy_req, timeout=10) as resp:
+                    copied = json.loads(resp.read().decode("utf-8") or "{}")
                 akey = str(copied.get("secret") or "")
                 if akey:
                     store.set_service_credential(username, "ai_gateway", akey)
@@ -447,7 +470,7 @@ def _provision_memos_only(store: hub.HubAccountsStore, username: str, email: str
                     u_email = str(urow.get("email") or "").strip().lower()
                     u_name = str(urow.get("username") or "").strip()
                     u_role = str(urow.get("role") or "").upper()
-                    if u_email == email.strip().lower() and u_role != "ADMIN" and u_name.lower() != username.lower() and not store.has_account(u_name):
+                    if u_email == email.strip().lower() and u_role != "ADMIN" and u_name.lower() != username.lower() and not store.has_account_ci(u_name):
                         _http_json("DELETE", f"{memos_base}/api/v1/users/{urllib.parse.quote(u_name)}", None, {"Authorization": f"Bearer {memos_admin_pat}"})
                 mst, _ = _http_json(
                     "POST",
@@ -456,7 +479,21 @@ def _provision_memos_only(store: hub.HubAccountsStore, username: str, email: str
                     {"Authorization": f"Bearer {memos_admin_pat}"},
                 )
         if mst == 409:
-            # 账号已存在时用管理员权更新密码，便于后续代签个人 PAT
+            # 保护已有账号：禁止覆盖 Memos ADMIN 或无关用户的密码
+            if username.lower() == hub.ADMIN_USERNAME.lower():
+                return {"memos": {"ok": False, "error": "memos_username_conflict_protected"}}
+            est, ebody = _http_json(
+                "GET",
+                f"{memos_base}/api/v1/users/{urllib.parse.quote(username)}",
+                None,
+                {"Authorization": f"Bearer {memos_admin_pat}"},
+            )
+            if est != 200 or not isinstance(ebody, dict):
+                return {"memos": {"ok": False, "error": "memos_username_conflict_protected", "status": est}}
+            existing_role = str(ebody.get("role") or "").upper()
+            existing_email = str(ebody.get("email") or "").strip().lower()
+            if existing_role == "ADMIN" or (existing_email and email and existing_email != email.strip().lower()):
+                return {"memos": {"ok": False, "error": "memos_username_conflict_protected"}}
             _http_json(
                 "PATCH",
                 f"{memos_base}/api/v1/users/{urllib.parse.quote(username)}?updateMask=password",
@@ -486,7 +523,8 @@ def _provision_memos_only(store: hub.HubAccountsStore, username: str, email: str
                     f"{memos_base}/api/v1/users/{urllib.parse.quote(username)}/personalAccessTokens",
                     data=pat_raw, method="POST", headers=pat_hdrs,
                 )
-                pat_resp = json.loads(urllib.request.urlopen(req_pat, timeout=10).read().decode("utf-8") or "{}")
+                with urllib.request.urlopen(req_pat, timeout=10) as pr:
+                    pat_resp = json.loads(pr.read().decode("utf-8") or "{}")
                 pat_tok = str(pat_resp.get("token") or "")
             except Exception as e:  # noqa: BLE001
                 results["memos_err"] = str(e)[:160]
@@ -509,9 +547,11 @@ def _provision_ai_gateway_only(store: hub.HubAccountsStore, username: str, env: 
         try:
             cj = http.cookiejar.CookieJar()
             opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
-            opener.open(f"{magpie_web}/?k={urllib.parse.quote(magpie_web_key)}", timeout=10).read()
+            with opener.open(f"{magpie_web}/?k={urllib.parse.quote(magpie_web_key)}", timeout=10) as resp:
+                resp.read()
             key_name = f"hub-{username}"
-            listed = json.loads(opener.open(f"{magpie_web}/api/caller-keys", timeout=10).read().decode("utf-8") or "{}")
+            with opener.open(f"{magpie_web}/api/caller-keys", timeout=10) as resp:
+                listed = json.loads(resp.read().decode("utf-8") or "{}")
             existing = next((k for k in listed.get("keys", []) if k.get("name") == key_name and not k.get("off")), None)
             if not existing:
                 add_req = urllib.request.Request(
@@ -519,7 +559,8 @@ def _provision_ai_gateway_only(store: hub.HubAccountsStore, username: str, env: 
                     data=json.dumps({"name": key_name}).encode("utf-8"),
                     method="POST", headers={"Content-Type": "application/json"},
                 )
-                listed = json.loads(opener.open(add_req, timeout=10).read().decode("utf-8") or "{}")
+                with opener.open(add_req, timeout=10) as resp:
+                    listed = json.loads(resp.read().decode("utf-8") or "{}")
                 existing = next((k for k in listed.get("keys", []) if k.get("name") == key_name and not k.get("off")), None)
             if existing and existing.get("id"):
                 copy_req = urllib.request.Request(
@@ -527,7 +568,8 @@ def _provision_ai_gateway_only(store: hub.HubAccountsStore, username: str, env: 
                     data=json.dumps({"key": existing["id"]}).encode("utf-8"),
                     method="POST", headers={"Content-Type": "application/json"},
                 )
-                copied = json.loads(opener.open(copy_req, timeout=10).read().decode("utf-8") or "{}")
+                with opener.open(copy_req, timeout=10) as resp:
+                    copied = json.loads(resp.read().decode("utf-8") or "{}")
                 akey = str(copied.get("secret") or "")
                 if akey:
                     store.set_service_credential(username, "ai_gateway", akey)
@@ -656,26 +698,28 @@ def _build_welcome_email_html(
 
     2026-12-18 用户拍板：AI 凭据改 App 内置；博客访问凭据无用，不再随邮件下发。
     """
+    safe_user = _html.escape(username, quote=True)
+    safe_pw = _html.escape(password_to_use, quote=True)
     pw_line = (
         "请使用你在提交申请时设置的密码登录。"
         if user_chosen_password
-        else f"初始密码：<b>{password_to_use}</b><br/>请在 App 登录后尽快修改密码。"
+        else f"初始密码：<b>{safe_pw}</b><br/>请在 App 登录后尽快修改密码。"
     )
     blog_password_line = (
         "博客登录密码：与你在提交申请时设置的密码相同"
         if user_chosen_password
-        else f"博客登录密码：<b>{password_to_use}</b>"
+        else f"博客登录密码：<b>{safe_pw}</b>"
     )
     blog_line = (
         f"<p><b>你的专属博客</b><br/>"
-        f"博客地址：<code>https://{username}.example.com</code><br/>"
-        f"博客后台：<code>https://{username}.example.com/admin</code><br/>"
-        f"博客登录账号：<b>{username}</b><br/>{blog_password_line}</p>"
+        f"博客地址：<code>https://{safe_user}.example.com</code><br/>"
+        f"博客后台：<code>https://{safe_user}.example.com/admin</code><br/>"
+        f"博客登录账号：<b>{safe_user}</b><br/>{blog_password_line}</p>"
     )
     return (
         f"<p>你好，你的专属账号已审批通过！</p>"
-        f"<p>登录用户名：<b>{username}</b><br/>{pw_line}</p>"
-        f"<p>专属站点：<code>https://{username}.example.com</code></p>"
+        f"<p>登录用户名：<b>{safe_user}</b><br/>{pw_line}</p>"
+        f"<p>专属站点：<code>https://{safe_user}.example.com</code></p>"
         f"{blog_line}"
     )
 
@@ -688,6 +732,11 @@ def approve_application(store: hub.HubAccountsStore, email: str, note: str = "",
     if not target:
         return 1, {"ok": False, "error": "application not found"}
     username = target["username"]
+    if not hub.VALID_USERNAME_RE.match(username) or username.startswith("-") or username.endswith("-"):
+        return 1, {"ok": False, "error": "invalid_username"}
+    normalized_sub = username.lower().replace("_", "-")
+    if username.lower() in store.RESERVED_SUBDOMAINS or normalized_sub in store.RESERVED_SUBDOMAINS:
+        return 1, {"ok": False, "error": "reserved_prefix"}
     if run and not resume and target.get("status") == "approved" and store.has_account(username):
         return 1, {"ok": False, "error": "already_approved"}
     brand = {
@@ -698,7 +747,7 @@ def approve_application(store: hub.HubAccountsStore, email: str, note: str = "",
     chosen_pw = store.peek_application_password(clean_email) if hasattr(store, "peek_application_password") else None
     user_chosen_password = bool(chosen_pw)
     password_to_use = chosen_pw or secrets.token_urlsafe(18)
-    port = _allocate_tenant_port(store, username)
+    port = _allocate_tenant_port(store, username, env)
     steps: list[dict] = [
         {"step": "create_hub_account", "username": username, "password_set": True, "user_chosen_password": user_chosen_password},
         {"step": "vanblog_container", "subdomain": f"{username}.example.com", "port": port, "planned": not run},
@@ -706,81 +755,97 @@ def approve_application(store: hub.HubAccountsStore, email: str, note: str = "",
         {"step": "brand_config", "appName": brand["appName"], "color": brand["color"], "iconPath": brand["iconPath"], "planned": not run},
     ]
 
-    provision_detail: dict = {}
-    if run:
-        vanblog_ok = False
-        vanblog_init_ok = False
-        memos_ok = False
-        try:
-            avail_mb = int(os.popen("free -m | awk '/Mem:/{print $7}'").read().strip() or 0)
-            if avail_mb and avail_mb < 300:
-                return 2, {"ok": False, "error": "capacity_threshold", "availableMb": avail_mb, "thresholdMb": 300}
-            if progress is not None:
-                progress("create_hub_account", "running", "")
-            if not store.has_account(username):
-                store.provision_account(username, password_to_use, {})
-            store.set_account_email(username, clean_email)
-            store.set_account_type(username, "friend")
-            store.set_brand_config(username, brand)
-            with store._lock:
-                acc = store._data.get("accounts", {}).get(username)
-                if acc is not None:
-                    acc["vanblogPort"] = port
-                store._save()
-            if progress is not None:
-                progress("create_hub_account", "done", "")
+    if not run:
+        return 0, {
+            "ok": True,
+            "dryRun": True,
+            "username": username,
+            "subdomain": f"{username}.example.com",
+            "userChosenPassword": user_chosen_password,
+            "steps": steps,
+        }
 
+    provision_detail: dict = {}
+    vanblog_ok = False
+    vanblog_init_ok = False
+    memos_ok = False
+    try:
+        avail_mb = _read_available_memory_mb()
+        if avail_mb and avail_mb < 300:
+            return 2, {"ok": False, "error": "capacity_threshold", "availableMb": avail_mb, "thresholdMb": 300}
+        if progress is not None:
+            progress("create_hub_account", "running", "")
+        if not store.has_account(username):
+            store.provision_account(username, password_to_use, {}, account_type="friend")
+        store.set_account_email(username, clean_email)
+        store.set_account_type(username, "friend")
+        store.set_brand_config(username, brand)
+        with store._lock:
+            acc = store._data.get("accounts", {}).get(username)
+            if acc is not None:
+                acc["vanblogPort"] = port
+            store._save()
+        if progress is not None:
+            progress("create_hub_account", "done", "")
+
+        if progress is not None:
+            progress("vanblog_container", "running", "")
+        provision_detail["vanblog"] = _provision_vanblog_and_nginx(username, port, env)
+        vanblog_ok = bool(provision_detail["vanblog"].get("ok"))
+        if progress is not None:
+            progress("vanblog_container", "done" if provision_detail["vanblog"].get("ok") else "failed", str(provision_detail["vanblog"].get("error", ""))[:200])
+        if vanblog_ok:
             if progress is not None:
-                progress("vanblog_container", "running", "")
-            provision_detail["vanblog"] = _provision_vanblog_and_nginx(username, port, env)
-            vanblog_ok = bool(provision_detail["vanblog"].get("ok"))
+                progress("vanblog_init", "running", "")
+            provision_detail["vanblog_init"] = _provision_vanblog_init_and_token(
+                store, username, password_to_use, brand.get("appName", ""), port, f"{username}.example.com", env
+            )
             if progress is not None:
-                progress("vanblog_container", "done" if provision_detail["vanblog"].get("ok") else "failed", str(provision_detail["vanblog"].get("error", ""))[:200])
-            if vanblog_ok:
+                progress("vanblog_init", "done" if provision_detail["vanblog_init"].get("ok") else "failed", str(provision_detail["vanblog_init"].get("error", ""))[:200])
+            vanblog_init_ok = bool(provision_detail["vanblog_init"].get("ok"))
+        if progress is not None:
+            progress("memos_account", "running", "")
+        provision_detail["memos"] = _provision_memos_only(store, username, clean_email, password_to_use, env)
+        memos_ok = bool((provision_detail["memos"].get("memos") or {}).get("ok"))
+        if progress is not None:
+            progress("memos_account", "done" if memos_ok else "failed", str(provision_detail["memos"].get("memos") or {})[:200])
+        # 2026-12-18 用户拍板：AI 凭据改 App 内置，审批不再生成/邮件下发 AI key
+        all_ok = vanblog_ok and vanblog_init_ok and memos_ok
+        if not all_ok:
+            # C10：全部验证通过才发欢迎邮件；失败保留申请为 pending 供重试/补绑
+            if progress is not None:
+                progress("welcome_email", "skipped", "provision_failed")
+            return 2, {"ok": False, "error": "provision_failed", "detail": provision_detail,
+                       "failedSteps": {
+                           "vanblog_container": vanblog_ok,
+                           "vanblog_init": vanblog_init_ok,
+                           "memos_account": memos_ok,
+                       }}
+        email_status = "skipped"
+        if env.get("RESEND_API_KEY"):
+            email_res = hub.send_resend_email(
+                env["RESEND_API_KEY"],
+                clean_email,
+                "LiuKoushuiHub 账号已开通",
+                _build_welcome_email_html(username, password_to_use, user_chosen_password),
+                env.get("HUB_ACCOUNTS_MAIL_FROM", "admin@example.com"),
+            )
+            provision_detail["welcome_email"] = email_res
+            if not email_res.get("ok"):
                 if progress is not None:
-                    progress("vanblog_init", "running", "")
-                provision_detail["vanblog_init"] = _provision_vanblog_init_and_token(
-                    store, username, password_to_use, brand.get("appName", ""), port, f"{username}.example.com", env
-                )
-                if progress is not None:
-                    progress("vanblog_init", "done" if provision_detail["vanblog_init"].get("ok") else "failed", str(provision_detail["vanblog_init"].get("error", ""))[:200])
-                vanblog_init_ok = bool(provision_detail["vanblog_init"].get("ok"))
-            if progress is not None:
-                progress("memos_account", "running", "")
-            provision_detail["memos"] = _provision_memos_only(store, username, clean_email, password_to_use, env)
-            memos_ok = bool((provision_detail["memos"].get("memos") or {}).get("ok"))
-            if progress is not None:
-                progress("memos_account", "done" if memos_ok else "failed", str(provision_detail["memos"].get("memos") or {})[:200])
-            # 2026-12-18 用户拍板：AI 凭据改 App 内置，审批不再生成/邮件下发 AI key
-            all_ok = vanblog_ok and vanblog_init_ok and memos_ok
-            if not all_ok:
-                # C10：全部验证通过才发欢迎邮件；失败保留申请为 pending 供重试/补绑
-                if progress is not None:
-                    progress("welcome_email", "skipped", "provision_failed")
-                return 2, {"ok": False, "error": "provision_failed", "detail": provision_detail,
-                           "failedSteps": {
-                               "vanblog_container": vanblog_ok,
-                               "vanblog_init": vanblog_init_ok,
-                               "memos_account": memos_ok,
-                           }}
-            if env.get("RESEND_API_KEY"):
-                provision_detail["welcome_email"] = hub.send_resend_email(
-                    env["RESEND_API_KEY"],
-                    clean_email,
-                    "LiuKoushuiHub 账号已开通",
-                    _build_welcome_email_html(username, password_to_use, user_chosen_password),
-                    env.get("HUB_ACCOUNTS_MAIL_FROM", "admin@example.com"),
-                )
-            # 仅在全部开通步骤成功后销毁申请密码信封印录，以便半失败重试时仍可沿用用户自设密码
-            if hasattr(store, "clear_application_password"):
-                store.clear_application_password(clean_email)
-        except Exception:
-            raise
+                    progress("welcome_email", "failed", str(email_res.get("error", ""))[:200])
+                return 2, {"ok": False, "error": "welcome_email_failed", "detail": provision_detail}
+            email_status = "done"
+        # 仅在全部开通步骤及邮件发送成功后销毁申请密码信封印录
+        if hasattr(store, "clear_application_password"):
+            store.clear_application_password(clean_email)
+    except Exception:
+        raise
 
     review = store.review_application(clean_email, "approved", note)
     if progress is not None:
         progress("review_approved", "done", "")
-        progress("welcome_email", "done" if provision_detail.get("welcome_email", {}).get("ok", True) else "failed", "")
+        progress("welcome_email", email_status, "no_resend_key" if email_status == "skipped" else "")
     return 0, {
         "ok": True,
         "review": review,
@@ -856,12 +921,18 @@ def main() -> int:
             )
             print(json.dumps(data, ensure_ascii=False, indent=2))
             return 0 if st == 200 and data.get("ok") else 1
+        if not args.run:
+            # dry-run 模式仅预览，禁止向守护进程提交 approved 写请求
+            store = _load_store(env)
+            code, out = approve_application(store, email, args.note, run=False, env=env)
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return code
         st, data = _daemon_admin_call(
             "POST", base_url, "/api/hub-accounts/admin/review", env,
-            {"email": email, "decision": "approved", "note": args.note, "provision": bool(args.run)},
+            {"email": email, "decision": "approved", "note": args.note, "provision": True},
         )
         print(json.dumps(data, ensure_ascii=False, indent=2))
-        return 0 if st == 200 and data.get("ok") else 1
+        return 0 if st in (200, 202) and data.get("ok") else 1
 
     store = _load_store(env)
     if args.action == "list":
@@ -871,11 +942,12 @@ def main() -> int:
     if args.action == "reject":
         res = store.review_application(email, "rejected", args.note)
         if res.get("ok") and env.get("RESEND_API_KEY"):
+            safe_note = _html.escape(args.note or "请修改后重新申请", quote=True)
             hub.send_resend_email(
                 env["RESEND_API_KEY"],
                 email,
                 "LiuKoushuiHub 账号申请未通过",
-                f"<p>你的申请暂未通过：{args.note or '请修改后重新申请'}。可在 App 内重新提交申请。</p>",
+                f"<p>你的申请暂未通过：{safe_note}。可在 App 内重新提交申请。</p>",
                 env.get("HUB_ACCOUNTS_MAIL_FROM", "admin@example.com"),
             )
         print(json.dumps(res, ensure_ascii=False))

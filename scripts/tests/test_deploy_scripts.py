@@ -575,8 +575,8 @@ class Review20261126InfraAndHtmlTest(unittest.TestCase):
 
             with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
                 st, _ = halo_deploy_utils.probe_service_status("https://127.0.0.1:8443", allow_protected_tls_error=True)
-            self.assertEqual(st, "protected")
-            self.assertIn(("GET", True), calls)
+            self.assertEqual(st, "degraded")
+            self.assertIn(("HEAD", False), calls)
 
 
 if __name__ == "__main__":

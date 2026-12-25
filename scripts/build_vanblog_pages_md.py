@@ -14,7 +14,7 @@ from halo_deploy_utils import load_version_manifest  # noqa: E402
 
 
 def _esc(text: str) -> str:
-    return html.escape(str(text), quote=False).replace("\n", " ").strip()
+    return html.escape(str(text), quote=True).replace("\n", " ").strip()
 
 
 def _clean_changelog_lines(raw: str) -> list[str]:

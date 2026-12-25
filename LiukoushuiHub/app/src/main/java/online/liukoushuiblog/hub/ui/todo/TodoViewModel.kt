@@ -463,7 +463,12 @@ class TodoViewModel internal constructor(
         _pendingUndoDeleteIds.update { (it + prevIds) + newPendingIds }
 
         if (previousPending.isNotEmpty()) {
+            val capturedAccount = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
             appScope.launch {
+                if (online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount() != capturedAccount) {
+                    _pendingUndoDeleteIds.update { it - prevIds }
+                    return@launch
+                }
                 repository.deleteTasksBatch(previousPending)
                 _pendingUndoDeleteIds.update { it - prevIds }
             }
@@ -518,7 +523,12 @@ class TodoViewModel internal constructor(
         }
         if (toCommit.isNotEmpty()) {
             val committedIds = toCommit.map { it.id }.toSet()
+            val capturedAccount = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
             appScope.launch {
+                if (online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount() != capturedAccount) {
+                    _pendingUndoDeleteIds.update { it - committedIds }
+                    return@launch
+                }
                 repository.deleteTasksBatch(toCommit)
                 _pendingUndoDeleteIds.update { it - committedIds }
             }

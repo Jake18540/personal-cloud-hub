@@ -47,7 +47,10 @@ class ClientVersionGateInterceptor @Inject constructor(
         val response = chain.proceed(request)
 
         if (response.code == 426) {
-            versionGateState.markRetired("当前客户端版本凭据已停用，请立即更新至 v1.5.15 以上版本")
+            val host = request.url.host.lowercase()
+            if (host == "example.com" || host.endsWith(".example.com")) {
+                versionGateState.markRetired("当前客户端版本凭据已停用，请立即更新至 v1.5.15 以上版本")
+            }
         } else if (response.code == 401) {
             val host = request.url.host.lowercase()
             val path = request.url.encodedPath

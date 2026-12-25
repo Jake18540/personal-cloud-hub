@@ -275,9 +275,11 @@ class SettingsViewModel @Inject constructor(
         val currentAcc = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
         tokenManager.clearUnlockedTokensInMemory()
         syncCredentialFlowsFromTokenManager()
-        hubAccountVault?.lockSession(clearRemembered)
+        hubAccountVault?.lockSession(clearRemembered, account = currentAcc)
         if (clearRemembered) {
-            brandConfigStore.clear(currentAcc)
+            if (!online.liukoushuiblog.hub.core.security.HubAccountScope.isMainAccount(currentAcc)) {
+                brandConfigStore.clear(currentAcc)
+            }
             hubAccountsClient?.clearSessionToken(currentAcc)
             online.liukoushuiblog.hub.core.security.HubAccountScope.switchTo(
                 appContext,

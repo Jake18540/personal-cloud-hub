@@ -10,6 +10,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import html as _html
 import json
 import os
 import re
@@ -37,7 +38,39 @@ SESSION_TTL_SECONDS = 30 * 86400
 APPLY_STATUSES = ("pending", "approved", "rejected")
 VALID_USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 ADMIN_USERNAME = os.environ.get("HUB_ACCOUNTS_ADMIN_USER", "LiuKoushui").strip() or "LiuKoushui"
+MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024
+VERIFIED_EMAIL_TTL_SECONDS = 1800
+VALID_ICON_PATH_RE = re.compile(r"^$|^/api/hub-accounts/icons/[a-f0-9]{16,32}\.(png|jpg|webp)$")
+VALID_COLOR_RE = re.compile(r"^$|^#[0-9a-fA-F]{3,8}$")
 MAX_AUDIT_ENTRIES = 2000
+
+
+def load_env_file(env_path: str | Path | None = None) -> dict[str, str]:
+    """Unified env loader: process environment takes precedence over env file."""
+    path = Path(env_path or os.environ.get("HUB_ACCOUNTS_ENV_FILE", "/etc/hub-accounts/hub-accounts.env"))
+    env: dict[str, str] = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            k, v = stripped.split("=", 1)
+            clean_v = v.strip()
+            if len(clean_v) >= 2 and clean_v[0] == clean_v[-1] and clean_v[0] in ('"', "'"):
+                clean_v = clean_v[1:-1]
+            env[k.strip()] = clean_v
+    for k, v in os.environ.items():
+        clean_v = v.strip()
+        if len(clean_v) >= 2 and clean_v[0] == clean_v[-1] and clean_v[0] in ('"', "'"):
+            clean_v = clean_v[1:-1]
+        env[k] = clean_v
+    return env
+
+
+def _safe_compare_digest(a: str, b: str) -> bool:
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    return hmac.compare_digest(a.encode("utf-8", errors="ignore"), b.encode("utf-8", errors="ignore"))
 MOBILE_ADMIN_PATHS = frozenset({
     "/api/hub-accounts/admin/applications",
     "/api/hub-accounts/admin/review",
@@ -91,27 +124,34 @@ def valid_email(email: str) -> bool:
 
 
 def hash_email_code(code: str, email: str, secret: bytes) -> str:
-    return hmac.new(secret, (normalize_email(email) + ":" + code).encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.new(secret, (normalize_email(email) + ":" + str(code or "")).encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 class SlidingWindowRateLimiter:
     """按来源 IP 的滑动窗口限流（登录接口默认 30 次/分钟）。"""
 
-    def __init__(self, max_events: int = 30, window_seconds: float = 60.0, now=time.time):
+    def __init__(self, max_events: int = 30, window_seconds: float = 60.0, now=time.monotonic):
         self.max_events = max_events
         self.window_seconds = window_seconds
         self.now = now
         self._hits: dict[str, list[float]] = {}
         self._lock = threading.Lock()
+        self._ops = 0
 
     def allow(self, key: str) -> bool:
         with self._lock:
-            cutoff = self.now() - self.window_seconds
+            now_ts = self.now()
+            cutoff = now_ts - self.window_seconds
+            self._ops += 1
+            if self._ops % 256 == 0 or len(self._hits) > 4096:
+                stale = [k for k, v in self._hits.items() if not v or v[-1] < cutoff]
+                for k in stale:
+                    self._hits.pop(k, None)
             hits = [t for t in self._hits.get(key, []) if t >= cutoff]
             if len(hits) >= self.max_events:
                 self._hits[key] = hits
                 return False
-            hits.append(self.now())
+            hits.append(now_ts)
             self._hits[key] = hits
             return True
 
@@ -244,6 +284,13 @@ class HubAccountsStore:
         with self._lock:
             return (username or "").strip() in self._data.get("accounts", {})
 
+    def has_account_ci(self, username: str) -> bool:
+        target = canonical_username_key(username)
+        if not target:
+            return False
+        with self._lock:
+            return any(canonical_username_key(k) == target for k in self._data.get("accounts", {}))
+
     def _find_username_collision_locked(self, username: str, ignore_email: str | None = None) -> str | None:
         target_key = canonical_username_key(username)
         if not target_key:
@@ -283,7 +330,7 @@ class HubAccountsStore:
             return None
         raw, sig = token.split(".", 1)
         expected = hmac.new(self._session_key(), raw.encode("ascii"), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(expected, sig):
+        if not _safe_compare_digest(expected, sig):
             return None
         try:
             padded = raw + "=" * (-len(raw) % 4)
@@ -303,10 +350,11 @@ class HubAccountsStore:
                 return None
             return username
 
-    def provision_account(self, username: str, password: str, tokens: dict[str, str]) -> None:
+    def provision_account(self, username: str, password: str, tokens: dict[str, str], account_type: str = "admin") -> None:
         clean = (username or "").strip()
-        if not VALID_USERNAME_RE.match(clean):
+        if not VALID_USERNAME_RE.match(clean) or clean.startswith("-"):
             raise ValueError("invalid_username")
+        acct_type = account_type if account_type in ("admin", "friend") else "friend"
         with self._lock:
             collision = self._find_username_collision_locked(clean)
             if collision is not None and collision != clean:
@@ -314,6 +362,7 @@ class HubAccountsStore:
             salt_b64, hash_b64 = hash_password(password)
             self._data["accounts"][clean] = {
                 "username": clean,
+                "accountType": acct_type,
                 "passwordSalt": salt_b64,
                 "passwordHash": hash_b64,
                 "failedAttempts": 0,
@@ -325,7 +374,7 @@ class HubAccountsStore:
                 },
                 "createdAt": int(self.now()),
             }
-            self._audit("provision", clean, {"services": list(SERVICES)})
+            self._audit("provision", clean, {"services": list(SERVICES), "accountType": acct_type})
             self._save()
 
     def _seal_credential(self, token: str) -> dict:
@@ -369,7 +418,8 @@ class HubAccountsStore:
             acc["failedAttempts"] = 0
             session_token = self.issue_session_token(username)
             epoch = int(acc.get("sessionEpoch", 0))
-            is_friend = acc.get("accountType") == "friend" and username != ADMIN_USERNAME
+            is_admin = acc.get("accountType", "admin" if username == ADMIN_USERNAME else "friend") == "admin"
+            is_friend = not is_admin
             self._audit("login_ok", username, {})
             self._save()
             result = {
@@ -415,16 +465,21 @@ class HubAccountsStore:
             self._save()
             return {"ok": True}
 
+    @staticmethod
+    def _email_code_key(email: str, purpose: str) -> str:
+        return f"{normalize_email(email)}::{purpose}"
+
     def request_email_code(self, email: str, purpose: str = "apply", enforce_cooldown: bool = True) -> str:
-        """生成邮箱验证码（6 位数字），哈希后存服务端，返回明文供发信模块发送。"""
+        """生成邮箱验证码（6 位数字），哈希后按 (email, purpose) 隔离存服务端。"""
         mail = normalize_email(email)
+        key = self._email_code_key(mail, purpose)
         with self._lock:
             codes = self._data.setdefault("email_codes", {})
-            prev = codes.get(mail)
+            prev = codes.get(key) or (codes.get(mail) if (codes.get(mail) or {}).get("purpose") == purpose else None)
             if enforce_cooldown and prev and (int(prev.get("createdAt", 0)) + EMAIL_CODE_COOLDOWN_SECONDS) > self.now():
                 raise ValueError("cooldown")
             code = f"{secrets.randbelow(10**6):06d}"
-            codes[mail] = {
+            codes[key] = {
                 "purpose": purpose,
                 "hash": hash_email_code(code, mail, self.master_key),
                 "expiresAt": int(self.now() + EMAIL_CODE_TTL_SECONDS),
@@ -436,9 +491,22 @@ class HubAccountsStore:
             return code
 
     def verify_email_code(self, email: str, code: str, expected_purpose: str | None = None) -> bool:
+        if not isinstance(code, str) or not code.strip():
+            return False
         mail = normalize_email(email)
         with self._lock:
-            rec = self._data.get("email_codes", {}).get(mail)
+            codes = self._data.get("email_codes", {})
+            key = self._email_code_key(mail, expected_purpose) if expected_purpose else None
+            rec = codes.get(key) if key else None
+            used_key = key if rec is not None else mail
+            if rec is None and expected_purpose is None:
+                for candidate_key in (f"{mail}::apply", f"{mail}::reset"):
+                    if candidate_key in codes:
+                        rec = codes[candidate_key]
+                        used_key = candidate_key
+                        break
+            if rec is None:
+                rec = codes.get(mail)
             if not rec or rec.get("expiresAt", 0) < self.now():
                 return False
             rec["attempts"] = rec.get("attempts", 0) + 1
@@ -450,13 +518,13 @@ class HubAccountsStore:
                 self._audit("email_code_verify", mail, {"ok": False, "reason": "purpose_mismatch"})
                 self._save()
                 return False
-            ok = hmac.compare_digest(rec.get("hash", ""), hash_email_code(code, mail, self.master_key))
+            ok = _safe_compare_digest(rec.get("hash", ""), hash_email_code(code, mail, self.master_key))
             if ok:
                 self._data.setdefault("verified_emails", {})[mail] = {
                     "verifiedAt": int(self.now()),
                     "purpose": rec_purpose,
                 }
-                self._data["email_codes"].pop(mail, None)
+                codes.pop(used_key, None)
             self._audit("email_code_verify", mail, {"ok": ok, "purpose": rec_purpose})
             self._save()
             return ok
@@ -468,36 +536,54 @@ class HubAccountsStore:
             if entry is None:
                 return False
             if isinstance(entry, dict):
-                return entry.get("purpose") == required_purpose
+                if entry.get("purpose") != required_purpose:
+                    return False
+                verified_at = int(entry.get("verifiedAt", 0) or 0)
+                if verified_at and (verified_at + VERIFIED_EMAIL_TTL_SECONDS) < self.now():
+                    return False
+                return True
             return required_purpose == "apply"
 
     def submit_application(self, username: str, email: str, app_name: str, color: str, icon_path: str = "", purpose: str = "", password: str = "") -> dict:
-        """第二期：朋友申请（需先通过邮箱验证）。同邮箱重复提交覆盖为 pending。"""
+        """第二期：朋友申请（需先通过邮箱验证）。禁止覆盖已 approved 的申请，拦截保留子域名。"""
         mail = normalize_email(email)
         pw = str(password or "")
         if pw:
             pw_err = validate_password_policy(pw)
             if pw_err:
                 return {"ok": False, "error": pw_err}
+        clean_color = str(color or "").strip()[:16]
+        if not VALID_COLOR_RE.match(clean_color):
+            return {"ok": False, "error": "invalid color"}
+        clean_icon = str(icon_path or "").strip()
+        if not VALID_ICON_PATH_RE.match(clean_icon):
+            return {"ok": False, "error": "invalid iconPath"}
         with self._lock:
             if not self.is_email_verified(mail, required_purpose="apply"):
                 return {"ok": False, "error": "email not verified"}
             user = (username or "").strip()
-            if not VALID_USERNAME_RE.match(user):
+            if not VALID_USERNAME_RE.match(user) or user.startswith("-") or user.endswith("-"):
                 return {"ok": False, "error": "invalid username"}
+            normalized_sub = user.lower().replace("_", "-")
+            if user.lower() in self.RESERVED_SUBDOMAINS or normalized_sub in self.RESERVED_SUBDOMAINS:
+                return {"ok": False, "error": "reserved_prefix"}
+            apps = self._data.setdefault("applications", {})
+            existing_app = apps.get(mail)
+            if isinstance(existing_app, dict) and existing_app.get("status") == "approved":
+                return {"ok": False, "error": "already_approved"}
             collision = self._find_username_collision_locked(user, ignore_email=mail)
             if collision is not None:
                 return {"ok": False, "error": "username exists"}
-            apps = self._data.setdefault("applications", {})
             entry = {
                 "username": user, "email": mail, "appName": (app_name or "").strip()[:40] or user,
-                "color": (color or "").strip()[:16], "iconPath": icon_path,
+                "color": clean_color, "iconPath": clean_icon,
                 "purpose": (purpose or "").strip()[:200],
                 "status": "pending", "submittedAt": int(self.now()),
             }
             if pw:
                 entry["sealedPassword"] = seal(pw, self.master_key)
             apps[mail] = entry
+            self._data.get("verified_emails", {}).pop(mail, None)
             self._audit("application_submit", user, {"email": mail, "hasPassword": bool(pw)})
             self._save()
             return {"ok": True, "status": "pending"}
@@ -601,6 +687,32 @@ class HubAccountsStore:
             job["updatedAt"] = now
             self._save()
 
+    def requeue_failed_provision_job(self, job_id: str) -> dict | None:
+        with self._lock:
+            job = self._data.get("provision_jobs", {}).get(job_id)
+            if not job or job.get("status") != "failed":
+                return None
+            job["status"] = "queued"
+            job["error"] = ""
+            job["steps"] = []
+            job["updatedAt"] = int(self.now())
+            self._save()
+            return json.loads(json.dumps(job))
+
+    def mark_stale_provision_jobs_failed(self) -> int:
+        with self._lock:
+            count = 0
+            now = int(self.now())
+            for job in self._data.get("provision_jobs", {}).values():
+                if job.get("status") in ("queued", "running"):
+                    job["status"] = "failed"
+                    job["error"] = "interrupted_by_restart"
+                    job["updatedAt"] = now
+                    count += 1
+            if count:
+                self._save()
+            return count
+
     def get_provision_job(self, job_id: str) -> dict | None:
         with self._lock:
             job = self._data.get("provision_jobs", {}).get(job_id)
@@ -659,8 +771,11 @@ class HubAccountsStore:
 
     # ---------- 2.4 域名 / 2.5 隔离与容量 / 3.x 共享与群聊（数据层） ----------
 
-    RESERVED_SUBDOMAINS = {"www", "api", "admin", "accounts", "notice", "memos", "todo", "magpie", "kuma",
-                           "vault", "mail", "email", "smtp", "root", "system", "hub", "app", "static"}
+    RESERVED_SUBDOMAINS = {
+        "www", "api", "admin", "accounts", "notice", "memos", "todo", "magpie", "kuma",
+        "vault", "mail", "email", "smtp", "root", "owner", "system", "hub", "app", "static",
+        "blog", "ai", "portal", "download", "ops",
+    }
 
     def validate_subdomain(self, prefix: str) -> tuple[bool, str]:
         p0 = (prefix or "").strip().lower()
@@ -689,7 +804,7 @@ class HubAccountsStore:
 
     def set_custom_domain(self, username: str, domain: str) -> dict:
         d = (domain or "").strip().lower().rstrip(".")
-        if not d or "." not in d or " " in d:
+        if not re.match(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$", d):
             return {"ok": False, "error": "invalid_domain"}
         with self._lock:
             self._data.setdefault("custom_domains", {})[d] = {"domain": d, "username": username, "status": "pending_cname"}
@@ -722,6 +837,13 @@ class HubAccountsStore:
                 if app.get("username") == clean and app.get("status") != "rejected":
                     app["status"] = "revoked"
                     app.pop("sealedPassword", None)
+            self._data.get("bindings", {}).pop(clean, None)
+            self._data.get("ai_usage", {}).pop(clean, None)
+            for key_map in ("tenant_domains", "custom_domains"):
+                bucket = self._data.get(key_map)
+                if isinstance(bucket, dict):
+                    for k in [dk for dk, dv in bucket.items() if isinstance(dv, dict) and dv.get("username") == clean]:
+                        bucket.pop(k, None)
             self._data.setdefault("deleted_accounts", {})[clean] = {"deletedAt": int(self.now())}
             self._audit("account_deleted", clean, {})
             self._save()
@@ -734,7 +856,8 @@ class HubAccountsStore:
             for uname in sorted(accounts.keys(), key=lambda u: (0 if u == ADMIN_USERNAME else 1, u.lower())):
                 acc = accounts[uname] or {}
                 cfg = acc.get("brandConfig") or {}
-                is_friend = acc.get("accountType") == "friend" and uname != ADMIN_USERNAME
+                is_admin = uname == ADMIN_USERNAME or acc.get("accountType") == "admin"
+                is_friend = not is_admin
                 services = sorted((acc.get("serviceCredentials") or {}).keys())
                 domain = f"{uname}.example.com" if is_friend else "example.com"
                 out.append({
@@ -867,9 +990,11 @@ class HubAccountsStore:
 
     def features_for(self, username: str) -> dict:
         with self._lock:
-            acc = self._data.get("accounts", {}).get(username) or {}
-            friend = acc.get("accountType") == "friend"
-            return {"notifications": not friend, "ops": not friend, "whitelabel": friend}
+            acc = self._data.get("accounts", {}).get(username)
+            if not acc:
+                return {"notifications": False, "ops": False, "whitelabel": False}
+            is_admin = acc.get("accountType", "admin" if username == ADMIN_USERNAME else "friend") == "admin"
+            return {"notifications": is_admin, "ops": is_admin, "whitelabel": not is_admin}
 
     def feature_allowed(self, username: str, feature: str) -> bool:
         """2.3.3 服务端接口级拒绝：朋友账号的 notifications / ops 一律拒绝。"""
@@ -915,8 +1040,15 @@ class HubAccountsHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _body(self) -> dict:
-        n = int(self.headers.get("Content-Length", "0"))
-        return json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+        raw_len = (self.headers.get("Content-Length") or "0").strip()
+        n = int(raw_len)
+        if n < 0 or n > MAX_REQUEST_BODY_BYTES:
+            raise ValueError("invalid content length")
+        raw = self.rfile.read(n).decode("utf-8") if n > 0 else ""
+        parsed = json.loads(raw or "{}")
+        if not isinstance(parsed, dict):
+            raise ValueError("json body must be an object")
+        return parsed
 
     def _client_ip(self) -> str:
         remote = self.client_address[0]
@@ -940,13 +1072,13 @@ class HubAccountsHandler(BaseHTTPRequestHandler):
         if not self.admin_token:
             return False
         token = self._bearer_token()
-        if token and hmac.compare_digest(token, self.admin_token):
+        if token and _safe_compare_digest(token, self.admin_token):
             return True
         header_tok = (self.headers.get("X-Admin-Token") or "").strip()
-        if header_tok and hmac.compare_digest(header_tok, self.admin_token):
+        if header_tok and _safe_compare_digest(header_tok, self.admin_token):
             return True
-        # 方案 A：仅对 4 个手机端审批/账号管理路由允许主账号 LiuKoushui 会话 Token，其余仍限 admin_token + Tailscale
-        if route and route not in MOBILE_ADMIN_PATHS:
+        # 仅对 5 个手机端审批/账号管理路由允许主账号会话 Token，其余仍限 admin_token + Tailscale
+        if route not in MOBILE_ADMIN_PATHS:
             return False
         actor = self._auth_user()
         if not actor or self.store is None:
@@ -974,7 +1106,7 @@ class HubAccountsHandler(BaseHTTPRequestHandler):
         if not self.signing_secret:
             return False
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        return hmac.compare_digest(
+        return _safe_compare_digest(
             self.headers.get("X-Hub-Signature", ""),
             hmac.new(self.signing_secret.encode(), raw, hashlib.sha256).hexdigest(),
         )
@@ -1095,7 +1227,7 @@ class HubAccountsHandler(BaseHTTPRequestHandler):
             if not valid_email(email):
                 return self._send(400, {"ok": False, "error": "invalid email"})
             purpose = str(body.get("purpose", "apply") or "apply")
-            if purpose not in ("apply", "reset"):
+            if purpose != "apply":
                 return self._send(400, {"ok": False, "error": "invalid purpose"})
             try:
                 code = self.store.request_email_code(email, purpose)
@@ -1175,7 +1307,8 @@ class HubAccountsHandler(BaseHTTPRequestHandler):
                 self.enable_provisioning if provision_flag is None else bool(provision_flag)
             )
             if should_provision:
-                app = (self.store._data.get("applications") or {}).get(email)
+                with self.store._lock:
+                    app = dict((self.store._data.get("applications") or {}).get(email) or {})
                 if not app:
                     return self._send(404, {"ok": False, "error": "application not found"})
                 if app.get("status") == "approved" and self.store.has_account(str(app.get("username", ""))):
@@ -1198,20 +1331,21 @@ class HubAccountsHandler(BaseHTTPRequestHandler):
             result = self.store.review_application(email, decision, note)
             if result.get("ok"):
                 ok = decision == "approved"
+                safe_note = _html.escape(note or "请修改后重新申请", quote=True)
                 self._send_email(email,
                                  "LiuKoushuiHub 申请" + ("已通过" if ok else "被拒绝"),
-                                 "<p>你的多账号申请" + ("已通过，已为你开通。" if ok else "未通过：" + (note or "请修改后重新申请")) + "</p>")
+                                 "<p>你的多账号申请" + ("已通过，待管理员执行开通。" if ok else "未通过：" + safe_note) + "</p>")
             return self._send(200, result)
         if route == "/api/hub-accounts/admin/provision/retry":
             if not self._is_admin(route):
                 return self._send(403, {"ok": False, "error": "forbidden"})
             job_id = str(body.get("jobId", "") or "")
-            job = self.store.get_provision_job(job_id)
+            job = self.store.requeue_failed_provision_job(job_id)
             if not job:
-                return self._send(404, {"ok": False, "error": "job not found"})
-            if job.get("status") not in ("failed",):
+                existing_job = self.store.get_provision_job(job_id)
+                if not existing_job:
+                    return self._send(404, {"ok": False, "error": "job not found"})
                 return self._send(400, {"ok": False, "error": "job_not_failed"})
-            self.store.update_provision_job(job_id, status="queued", error="", steps=[])
             import apply_handler
             env = apply_handler._load_env()
             threading.Thread(
@@ -1224,7 +1358,10 @@ class HubAccountsHandler(BaseHTTPRequestHandler):
         if route == "/api/hub-accounts/admin/brand":
             if not self._is_admin(route):
                 return self._send(403, {"ok": False, "error": "forbidden"})
-            return self._send(200, {"ok": self.store.set_brand_config(body.get("username", ""), body.get("config", {}))})
+            cfg = body.get("config", {})
+            if not isinstance(cfg, dict):
+                return self._send(400, {"ok": False, "error": "invalid config"})
+            return self._send(200, {"ok": self.store.set_brand_config(body.get("username", ""), cfg)})
         if route == "/api/hub-accounts/admin/todo-access":
             if not self._is_admin(route):
                 return self._send(403, {"ok": False, "error": "forbidden"})
@@ -1260,7 +1397,8 @@ class HubAccountsHandler(BaseHTTPRequestHandler):
             return
         if route == "/api/hub-accounts/todo/login":
             # B6：待办板块内登录。2026-12-18 拍板：主数据库与主账号配同一个令牌（同等操作能力）
-            acc = (self.store._data.get("accounts") or {}).get(actor) or {}
+            with self.store._lock:
+                acc = dict((self.store._data.get("accounts") or {}).get(actor) or {})
             acct_type = str(acc.get("accountType", "friend"))
             requested_user = str(body.get("username", "") or actor).strip()
             if requested_user != actor:
@@ -1343,20 +1481,24 @@ def make_server(host: str, port: int, store: HubAccountsStore, admin_token: str 
 
 
 def main() -> int:
+    global ADMIN_USERNAME
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--data-file", default="/data/hub-accounts/accounts.json")
     args = ap.parse_args()
-    master_key_b64 = os.environ.get("HUB_ACCOUNTS_MASTER_KEY", "").strip()
-    admin_token = os.environ.get("HUB_ACCOUNTS_ADMIN_TOKEN", "").strip()
-    signing_secret = os.environ.get("HUB_ACCOUNTS_SIGNING_SECRET", "").strip()
+    env = load_env_file()
+    ADMIN_USERNAME = env.get("HUB_ACCOUNTS_ADMIN_USER", "LiuKoushui").strip() or "LiuKoushui"
+    master_key_b64 = env.get("HUB_ACCOUNTS_MASTER_KEY", "").strip()
+    admin_token = env.get("HUB_ACCOUNTS_ADMIN_TOKEN", "").strip()
+    signing_secret = env.get("HUB_ACCOUNTS_SIGNING_SECRET", "").strip()
     if not master_key_b64 or not admin_token or not signing_secret:
         raise SystemExit("HUB_ACCOUNTS_MASTER_KEY, HUB_ACCOUNTS_ADMIN_TOKEN, and HUB_ACCOUNTS_SIGNING_SECRET must be non-empty")
     master_key = _unb64(master_key_b64)
     store = HubAccountsStore(args.data_file, master_key)
+    store.mark_stale_provision_jobs_failed()
     srv = make_server(args.host, args.port, store, admin_token, signing_secret,
-                      os.environ.get("RESEND_API_KEY", ""), os.environ.get("HUB_ACCOUNTS_MAIL_FROM", "admin@example.com"),
+                      env.get("RESEND_API_KEY", ""), env.get("HUB_ACCOUNTS_MAIL_FROM", "admin@example.com"),
                       enable_provisioning=True)
     srv.serve_forever()
     return 0

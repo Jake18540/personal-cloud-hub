@@ -35,8 +35,8 @@ local function get_ro_token()
     if t and t ~= "" then return t end
     t = read_token_file("/etc/feedback-secrets/memos_feedback_ro.token")
     if t and t ~= "" then return t end
-    -- fallback to rw token if ro token not found
-    return get_rw_token()
+    -- fail-closed: do not silently fall back to RW token
+    return nil
 end
 
 function _M.create_memo(content)
@@ -50,7 +50,7 @@ function _M.create_memo(content)
 
     local payload = cjson.encode({
         content = content,
-        visibility = "PUBLIC"
+        visibility = "PRIVATE"
     })
 
     local res, err = httpc:request_uri(MEMOS_BASE_URL .. "/memos", {
@@ -67,7 +67,7 @@ function _M.create_memo(content)
     end
 
     if res.status ~= 200 then
-        return nil, "Memos 接口返回异常状态码: " .. res.status .. ", 响应: " .. (res.body or ""), 502
+        return nil, "Memos 接口返回异常状态码: " .. tostring(res.status), 502
     end
 
     local data, err_json = cjson.decode(res.body)
@@ -218,7 +218,7 @@ function _M.decode_token(tok)
         if wire_type == 0 then
             local val = 0
             local shift = 0
-            while i <= len do
+            while i <= len and shift <= 28 do
                 local b = raw:byte(i)
                 if not b then
                     break

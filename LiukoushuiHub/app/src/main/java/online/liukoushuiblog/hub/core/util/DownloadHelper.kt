@@ -62,7 +62,15 @@ object DownloadHelper {
                     addRequestHeader("User-Agent", userAgent)
                 }
                 val token = authToken ?: online.liukoushuiblog.hub.core.datastore.TokenManager.instance?.getCachedMemosToken()
-                if (!token.isNullOrBlank() && (url.contains(":5230") || url.contains("/file/attachments/") || url.contains("/memos/"))) {
+                val memosOrigin = online.liukoushuiblog.hub.core.datastore.TokenManager.instance?.getCachedMemosBaseUrl()
+                    ?.let { runCatching { java.net.URI(it) }.getOrNull() }
+                val targetUri = runCatching { java.net.URI(url) }.getOrNull()
+                val isSameMemosOrigin = memosOrigin != null && targetUri != null &&
+                        targetUri.scheme.equals(memosOrigin.scheme, ignoreCase = true) &&
+                        targetUri.host.equals(memosOrigin.host, ignoreCase = true) &&
+                        ((if (targetUri.port == -1) if (targetUri.scheme.equals("https", true)) 443 else 80 else targetUri.port) ==
+                                (if (memosOrigin.port == -1) if (memosOrigin.scheme.equals("https", true)) 443 else 80 else memosOrigin.port))
+                if (!token.isNullOrBlank() && isSameMemosOrigin && (url.contains("/file/attachments/") || url.contains("/api/v1/"))) {
                     addRequestHeader("Authorization", "Bearer $token")
                 }
 

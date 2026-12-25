@@ -63,19 +63,20 @@ def analyze_audit_lines(
         except ValueError:
             continue
 
+        safe_uri = uri.split("?", 1)[0]
         if status in (401, 403):
             auth_failures_by_ip[ip] += 1
             if len(recent_samples[ip]) < 5:
-                recent_samples[ip].append(f"{method} {uri} -> {status}")
+                recent_samples[ip].append(f"{method} {safe_uri} -> {status}")
         if status == 426:
             retired_client_hits[ip] += 1
 
         if method == "DELETE" and status < 400:
             delete_ops_by_ip[ip] += 1
             if len(recent_samples[ip]) < 5:
-                recent_samples[ip].append(f"DELETE {uri} -> {status}")
+                recent_samples[ip].append(f"DELETE {safe_uri} -> {status}")
         if method in ("POST", "PUT", "PATCH", "DELETE") and status < 400:
-            if any(prefix in uri for prefix in ("/api/v1/tasks", "/api/v1/memos", "/api/notice")):
+            if any(safe_uri.startswith(prefix) for prefix in ("/api/v1/tasks", "/api/v1/memos", "/api/notice")):
                 write_ops_by_ip[ip] += 1
 
     alerts: list[dict[str, Any]] = []
@@ -134,12 +135,11 @@ def main() -> int:
     parser.add_argument("--fail-on-alert", action="store_true")
     args = parser.parse_args()
 
-    lines: list[str] = []
     if os.path.isfile(args.log_path):
         with open(args.log_path, "r", encoding="utf-8", errors="ignore") as fh:
-            lines = fh.readlines()
-
-    report = analyze_audit_lines(lines, window_minutes=args.window_minutes)
+            report = analyze_audit_lines(fh, window_minutes=args.window_minutes)
+    else:
+        report = analyze_audit_lines([], window_minutes=args.window_minutes)
     write_report_atomic(args.output, report)
     if args.fail_on_alert and not report["healthy"]:
         print(f"ALERT: {json.dumps(report['alerts'], ensure_ascii=False)}")

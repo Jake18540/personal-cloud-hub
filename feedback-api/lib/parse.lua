@@ -2,6 +2,11 @@ local cjson = require "cjson.safe"
 
 local _M = {}
 
+local function neutralize_comment_markers(s)
+    if type(s) ~= "string" then return "" end
+    return (s:gsub("<!%-%-", "＜!--"):gsub("%-%->", "--＞"))
+end
+
 -- Format memo content when creating (简洁微提醒格式，避免前端显示大段元数据冗余)
 function _M.format_memo_content(data)
     local meta = {
@@ -20,20 +25,20 @@ function _M.format_memo_content(data)
     local lines = {
         "#工作 #反馈",
         "",
-        "## " .. (data.title or "用户反馈"),
-        data.content or "",
+        "## " .. neutralize_comment_markers(data.title or "用户反馈"),
+        neutralize_comment_markers(data.content or ""),
     }
 
     if data.repro and data.repro ~= "" and data.repro ~= "（无）" and data.repro ~= "(无)" then
         table.insert(lines, "")
         table.insert(lines, "## 复现步骤")
-        table.insert(lines, data.repro)
+        table.insert(lines, neutralize_comment_markers(data.repro))
     end
 
     if data.contact and data.contact ~= "" and data.contact ~= "（未填写）" and data.contact ~= "(未填写)" then
         table.insert(lines, "")
         table.insert(lines, "## 联系方式")
-        table.insert(lines, data.contact)
+        table.insert(lines, neutralize_comment_markers(data.contact))
     end
 
     table.insert(lines, "")
@@ -270,7 +275,8 @@ function _M.parse_memo(memo)
         if m_device then m_device = m_device:gsub("^%s*(.-)%s*$", "%1") end
     end
 
-    local short_id = memo.name:match("memos/(.+)") or memo.name
+    local memo_name = (type(memo.name) == "string") and memo.name or ""
+    local short_id = memo_name:match("memos/(.+)") or memo_name
     local url = "https://memos.example.com/m/" .. short_id
 
     return {

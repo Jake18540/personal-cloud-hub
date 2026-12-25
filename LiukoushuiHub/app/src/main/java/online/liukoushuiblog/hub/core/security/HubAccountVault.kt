@@ -62,14 +62,16 @@ data class StoredVaultRecord(
 @Serializable
 data class KeystoreSessionBlob(
     val ivBase64: String,
-    val ciphertextBase64: String
+    val ciphertextBase64: String,
+    val ownerAccount: String = HubAccountVault.HUB_ADMIN_USERNAME
 )
 
 @Serializable
 data class PendingTokenOverlayBlob(
     val ivBase64: String,
     val ciphertextBase64: String,
-    val updatedAtEpochMs: Long
+    val updatedAtEpochMs: Long,
+    val ownerAccount: String = HubAccountVault.HUB_ADMIN_USERNAME
 )
 
 @Serializable
@@ -98,8 +100,8 @@ sealed interface HubAuthResult {
 interface HubVaultStorage {
     fun readMainVault(): String?
     fun writeMainVault(content: String)
-    fun readKeystoreSession(): String?
-    fun writeKeystoreSession(content: String?)
+    fun readKeystoreSession(account: String = HubAccountVault.HUB_ADMIN_USERNAME): String?
+    fun writeKeystoreSession(content: String?, account: String = HubAccountVault.HUB_ADMIN_USERNAME)
     fun readPendingSyncBlob(): String? = null
     fun writePendingSyncBlob(content: String?) {}
 }
@@ -116,6 +118,16 @@ internal class FileHubVaultStorage(private val dir: File) : HubVaultStorage {
     private val sessionFile = File(dir, "hub_keystore_session.json")
     private val pendingSyncFile = File(dir, "hub_pending_token_sync.json")
 
+    private fun sessionFileFor(account: String): File {
+        val clean = account.trim()
+        return if (clean.isBlank() || clean.equals(HubAccountVault.HUB_ADMIN_USERNAME, ignoreCase = false)) {
+            sessionFile
+        } else {
+            val safe = clean.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            File(dir, "hub_keystore_session_${safe}.json")
+        }
+    }
+
     override fun readMainVault(): String? = if (mainFile.isFile) mainFile.readText(Charsets.UTF_8) else null
 
     override fun writeMainVault(content: String) {
@@ -128,18 +140,22 @@ internal class FileHubVaultStorage(private val dir: File) : HubVaultStorage {
         }
     }
 
-    override fun readKeystoreSession(): String? = if (sessionFile.isFile) sessionFile.readText(Charsets.UTF_8) else null
+    override fun readKeystoreSession(account: String): String? {
+        val target = sessionFileFor(account)
+        return if (target.isFile) target.readText(Charsets.UTF_8) else null
+    }
 
-    override fun writeKeystoreSession(content: String?) {
+    override fun writeKeystoreSession(content: String?, account: String) {
+        val target = sessionFileFor(account)
         if (content == null) {
-            if (sessionFile.exists()) sessionFile.delete()
+            if (target.exists()) target.delete()
             return
         }
         dir.mkdirs()
-        val tmp = File(dir, "${sessionFile.name}.tmp")
+        val tmp = File(dir, "${target.name}.tmp")
         tmp.writeText(content, Charsets.UTF_8)
-        if (!tmp.renameTo(sessionFile)) {
-            sessionFile.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(target)) {
+            target.writeText(content, Charsets.UTF_8)
             tmp.delete()
         }
     }
@@ -163,12 +179,19 @@ internal class FileHubVaultStorage(private val dir: File) : HubVaultStorage {
 
 internal class InMemoryHubVaultStorage : HubVaultStorage {
     private var main: String? = null
-    private var session: String? = null
+    private val sessions: MutableMap<String, String> = mutableMapOf()
     private var pendingSync: String? = null
+    private fun normKey(account: String): String {
+        val clean = account.trim()
+        return if (clean.isBlank()) HubAccountVault.HUB_ADMIN_USERNAME else clean
+    }
     override fun readMainVault(): String? = main
     override fun writeMainVault(content: String) { main = content }
-    override fun readKeystoreSession(): String? = session
-    override fun writeKeystoreSession(content: String?) { session = content }
+    override fun readKeystoreSession(account: String): String? = sessions[normKey(account)]
+    override fun writeKeystoreSession(content: String?, account: String) {
+        val k = normKey(account)
+        if (content == null) sessions.remove(k) else sessions[k] = content
+    }
     override fun readPendingSyncBlob(): String? = pendingSync
     override fun writePendingSyncBlob(content: String?) { pendingSync = content }
 }
@@ -295,16 +318,22 @@ class HubAccountVault internal constructor(
     @Volatile private var transientRememberLogin: Boolean = true
 
     private fun computeInitialPhase(): HubAuthPhase =
-        if (storage.readMainVault().isNullOrBlank() && storage.readKeystoreSession().isNullOrBlank()) {
+        if (storage.readMainVault().isNullOrBlank() &&
+            storage.readKeystoreSession(HubAccountScope.currentAccount()).isNullOrBlank() &&
+            storage.readKeystoreSession(HUB_ADMIN_USERNAME).isNullOrBlank()
+        ) {
             HubAuthPhase.NEEDS_SETUP
         } else {
             HubAuthPhase.LOCKED
         }
 
     fun refreshPhase(): HubAuthPhase = synchronized(lock) {
+        val cur = HubAccountScope.currentAccount()
         val phase = when {
             unlockedTokens != null -> HubAuthPhase.UNLOCKED
-            storage.readMainVault().isNullOrBlank() && storage.readKeystoreSession().isNullOrBlank() -> HubAuthPhase.NEEDS_SETUP
+            storage.readMainVault().isNullOrBlank() &&
+                storage.readKeystoreSession(cur).isNullOrBlank() &&
+                storage.readKeystoreSession(HUB_ADMIN_USERNAME).isNullOrBlank() -> HubAuthPhase.NEEDS_SETUP
             else -> HubAuthPhase.LOCKED
         }
         _authPhase.value = phase
@@ -317,8 +346,8 @@ class HubAccountVault internal constructor(
 
     fun isManuallyLocked(): Boolean = manuallyLocked
 
-    fun hasQuickUnlockSession(): Boolean =
-        !storage.readKeystoreSession().isNullOrBlank() && keystoreCrypto.isAvailable()
+    fun hasQuickUnlockSession(account: String = HUB_ADMIN_USERNAME): Boolean =
+        !storage.readKeystoreSession(account).isNullOrBlank() && keystoreCrypto.isAvailable()
 
     fun getRemainingLockoutSeconds(): Long = synchronized(lock) {
         val record = readVaultRecord() ?: return 0L
@@ -355,7 +384,7 @@ class HubAccountVault internal constructor(
         )
         unlockedTokens = initialTokens
         if (rememberLogin) {
-            saveKeystoreSession(initialTokens)
+            saveKeystoreSession(initialTokens, HUB_ADMIN_USERNAME)
         } else {
             storage.writeKeystoreSession(null)
         }
@@ -405,7 +434,7 @@ class HubAccountVault internal constructor(
             ivBase64 = record.ivBase64,
             ciphertextBase64 = record.ciphertextBase64
         )
-        val pendingOverlay = readAndConsumePendingSyncOverlay(record.updatedAtEpochMs)
+        val pendingOverlay = readAndConsumePendingSyncOverlay(record.updatedAtEpochMs, record.username)
         val decrypted = pendingOverlay ?: decryptedBase
         cachedMasterKeyBytes = derived.kekBytes
         unlockedTokens = decrypted
@@ -428,7 +457,7 @@ class HubAccountVault internal constructor(
             storage.writePendingSyncBlob(null)
         }
         if (rememberLogin) {
-            saveKeystoreSession(decrypted)
+            saveKeystoreSession(decrypted, record.username)
         } else {
             storage.writeKeystoreSession(null)
         }
@@ -440,18 +469,24 @@ class HubAccountVault internal constructor(
     /**
      * 指纹/生物识别兜底解锁：仅在 Android BiometricPrompt 验证通过后调用，解封 Keystore 中受保护的会话 Token。
      */
-    fun unlockWithKeystoreBiometric(): HubAuthResult = synchronized(lock) {
-        val record = readVaultRecord()
+    fun unlockWithKeystoreBiometric(expectedAccount: String = HUB_ADMIN_USERNAME): HubAuthResult = synchronized(lock) {
+        val cleanExpected = expectedAccount.trim().ifBlank { HUB_ADMIN_USERNAME }
+        val isMainOwner = cleanExpected.equals(HUB_ADMIN_USERNAME, ignoreCase = false)
+        val record = if (isMainOwner) readVaultRecord() else null
         if (record != null) {
             val remaining = getRemainingLockoutSeconds()
             if (remaining > 0L) {
                 return HubAuthResult.LockedOut(remaining)
             }
         }
-        val rawBlob = storage.readKeystoreSession()
+        val rawBlob = storage.readKeystoreSession(cleanExpected)
             ?: return HubAuthResult.Error("尚未保存指纹快捷解锁会话，请先使用密码登录一次")
         return try {
             val blob = json.decodeFromString<KeystoreSessionBlob>(rawBlob)
+            val expectedOwner = record?.username ?: cleanExpected
+            if (!blob.ownerAccount.equals(expectedOwner, ignoreCase = false)) {
+                return HubAuthResult.Error("当前快捷解锁会话不属于账号 $expectedOwner，请使用账号密码登录")
+            }
             val plaintext = keystoreCrypto.decrypt(blob)
             val tokens = json.decodeFromString<HubServiceTokens>(plaintext.toString(Charsets.UTF_8))
             unlockedTokens = tokens
@@ -475,6 +510,10 @@ class HubAccountVault internal constructor(
         confirmPassword: String
     ): HubAuthResult = synchronized(lock) {
         val record = readVaultRecord() ?: return HubAuthResult.Error("尚未创建主账号")
+        val remaining = getRemainingLockoutSeconds()
+        if (remaining > 0L) {
+            return HubAuthResult.LockedOut(remaining)
+        }
         val pwErr = validatePassword(newPassword, confirmPassword)
         if (pwErr != null) return HubAuthResult.Error(pwErr)
 
@@ -482,7 +521,21 @@ class HubAccountVault internal constructor(
         val oldDerived = deriveKeys(oldPassword, salt, record.kdfIterations)
         val expectedVerifier = Base64.getDecoder().decode(record.authVerifierHashBase64)
         if (!MessageDigest.isEqual(oldDerived.authVerifierHash, expectedVerifier)) {
-            return HubAuthResult.Error("当前主密码验证失败")
+            val newFailed = record.failedAttempts + 1
+            val backoffMs = computeLockoutDurationMs(newFailed)
+            val lockUntil = if (backoffMs > 0L) nowEpochMsProvider() + backoffMs else 0L
+            writeVaultRecord(
+                record.copy(
+                    failedAttempts = newFailed,
+                    lockoutUntilEpochMs = lockUntil,
+                    updatedAtEpochMs = nowEpochMsProvider()
+                )
+            )
+            return if (backoffMs > 0L) {
+                HubAuthResult.LockedOut((backoffMs + 999L) / 1000L)
+            } else {
+                HubAuthResult.Error("当前主密码验证失败", newFailed)
+            }
         }
         val currentTokens = decryptTokensWithAesKey(
             aesKey = oldDerived.kekBytes,
@@ -508,7 +561,7 @@ class HubAccountVault internal constructor(
         cachedMasterKeyBytes = newDerived.kekBytes
         unlockedTokens = currentTokens
         if (record.rememberLogin) {
-            saveKeystoreSession(currentTokens)
+            saveKeystoreSession(currentTokens, record.username)
         }
         _authPhase.value = HubAuthPhase.UNLOCKED
         HubAuthResult.Success(tokens = currentTokens)
@@ -565,13 +618,15 @@ class HubAccountVault internal constructor(
     /**
      * 在已解锁态保存更新后的五服务 Token，并按当前主密钥加密落盘与同步 Keystore 会话。
      */
-    fun updateTokens(updated: HubServiceTokens): Boolean = synchronized(lock) {
+    fun updateTokens(updated: HubServiceTokens, ownerAccount: String = HUB_ADMIN_USERNAME): Boolean = synchronized(lock) {
+        val cleanOwner = ownerAccount.trim().ifBlank { HUB_ADMIN_USERNAME }
         val record = readVaultRecord()
-        if (record == null) {
+        val isOwnerOfMainVault = record != null && cleanOwner.equals(record.username, ignoreCase = false)
+        if (!isOwnerOfMainVault) {
             if (unlockedTokens == null) return false
             unlockedTokens = updated
-            if (hasQuickUnlockSession()) {
-                saveKeystoreSession(updated)
+            if (hasQuickUnlockSession(cleanOwner)) {
+                saveKeystoreSession(updated, cleanOwner)
             }
             return true
         }
@@ -588,32 +643,41 @@ class HubAccountVault internal constructor(
             )
             storage.writePendingSyncBlob(null)
         } else {
-            savePendingSyncOverlay(updated, nowMs)
+            savePendingSyncOverlay(updated, nowMs, record.username)
         }
         unlockedTokens = updated
         if (record.rememberLogin) {
-            saveKeystoreSession(updated)
+            saveKeystoreSession(updated, record.username)
         }
         true
     }
 
-    private fun savePendingSyncOverlay(tokens: HubServiceTokens, updatedAtEpochMs: Long) {
+    private fun savePendingSyncOverlay(
+        tokens: HubServiceTokens,
+        updatedAtEpochMs: Long,
+        ownerAccount: String = HUB_ADMIN_USERNAME
+    ) {
         runCatching {
             val plaintext = json.encodeToString(HubServiceTokens.serializer(), tokens).toByteArray(Charsets.UTF_8)
             val blob = keystoreCrypto.encrypt(plaintext)
             val overlay = PendingTokenOverlayBlob(
                 ivBase64 = blob.ivBase64,
                 ciphertextBase64 = blob.ciphertextBase64,
-                updatedAtEpochMs = updatedAtEpochMs
+                updatedAtEpochMs = updatedAtEpochMs,
+                ownerAccount = ownerAccount
             )
             storage.writePendingSyncBlob(json.encodeToString(PendingTokenOverlayBlob.serializer(), overlay))
         }
     }
 
-    private fun readAndConsumePendingSyncOverlay(baseUpdatedAtMs: Long): HubServiceTokens? {
+    private fun readAndConsumePendingSyncOverlay(
+        baseUpdatedAtMs: Long,
+        expectedOwner: String = HUB_ADMIN_USERNAME
+    ): HubServiceTokens? {
         val raw = storage.readPendingSyncBlob() ?: return null
         return runCatching {
             val overlay = json.decodeFromString<PendingTokenOverlayBlob>(raw)
+            if (!overlay.ownerAccount.equals(expectedOwner, ignoreCase = false)) return@runCatching null
             if (overlay.updatedAtEpochMs < baseUpdatedAtMs) return@runCatching null
             val plaintext = keystoreCrypto.decrypt(
                 KeystoreSessionBlob(ivBase64 = overlay.ivBase64, ciphertextBase64 = overlay.ciphertextBase64)
@@ -624,40 +688,49 @@ class HubAccountVault internal constructor(
 
     /**
      * 多账号申请开通规划第一期 · C2：使用 hub-accounts 服务端下发的五服务 token 直接进入已解锁态
-     * （不经过本地主密码，因为登录使用的是服务端账号密码；不持有本地主密钥时无法重写主库密文）。
+     * （不经过本地主密码，因为登录使用的是服务端账号密码；非主账号绝不覆盖主账号 Vault 或快捷解锁会话）。
      */
-    fun adoptServerTokens(tokens: HubServiceTokens, rememberLogin: Boolean = true): Boolean = synchronized(lock) {
+    fun adoptServerTokens(
+        tokens: HubServiceTokens,
+        rememberLogin: Boolean = true,
+        ownerAccount: String = HUB_ADMIN_USERNAME
+    ): Boolean = synchronized(lock) {
+        val cleanOwner = ownerAccount.trim().ifBlank { HUB_ADMIN_USERNAME }
         unlockedTokens = tokens
         transientRememberLogin = rememberLogin
-        val shouldPersistKeystore = if (hasAccount()) {
-            readVaultRecord()?.let { writeVaultRecord(it.copy(rememberLogin = rememberLogin, updatedAtEpochMs = nowEpochMsProvider())) }
-            rememberLogin
-        } else {
-            rememberLogin
+        val isMainOwner = cleanOwner.equals(HUB_ADMIN_USERNAME, ignoreCase = false)
+        if (isMainOwner && hasAccount()) {
+            readVaultRecord()?.let {
+                writeVaultRecord(it.copy(rememberLogin = rememberLogin, updatedAtEpochMs = nowEpochMsProvider()))
+            }
         }
-        if (shouldPersistKeystore) {
-            saveKeystoreSession(tokens)
+        if (rememberLogin) {
+            saveKeystoreSession(tokens, cleanOwner)
         } else {
-            storage.writeKeystoreSession(null)
+            storage.writeKeystoreSession(null, cleanOwner)
         }
         manuallyLocked = false
         _authPhase.value = HubAuthPhase.UNLOCKED
         true
     }
 
-    fun lockSession(clearRememberedKeystore: Boolean = false) {
+    fun lockSession(clearRememberedKeystore: Boolean = false, account: String = HUB_ADMIN_USERNAME) {
         synchronized(lock) {
+            val cleanAccount = account.trim().ifBlank { HUB_ADMIN_USERNAME }
+            val isMainOwner = cleanAccount.equals(HUB_ADMIN_USERNAME, ignoreCase = false)
             manuallyLocked = true
             unlockedTokens = null
             cachedMasterKeyBytes = null
             if (clearRememberedKeystore) {
                 transientRememberLogin = false
-                storage.writeKeystoreSession(null)
-                keystoreCrypto.deleteKey()
-                readVaultRecord()?.let { writeVaultRecord(it.copy(rememberLogin = false)) }
+                storage.writeKeystoreSession(null, cleanAccount)
+                if (isMainOwner) {
+                    keystoreCrypto.deleteKey()
+                    readVaultRecord()?.let { writeVaultRecord(it.copy(rememberLogin = false)) }
+                }
             }
             _authPhase.value = when {
-                hasAccount() || (!clearRememberedKeystore && hasQuickUnlockSession()) -> HubAuthPhase.LOCKED
+                hasAccount() || (!clearRememberedKeystore && hasQuickUnlockSession(cleanAccount)) -> HubAuthPhase.LOCKED
                 else -> HubAuthPhase.NEEDS_SETUP
             }
         }
@@ -750,11 +823,13 @@ class HubAccountVault internal constructor(
         cachedMasterKeyBytes = derived.kekBytes
     }
 
-    private fun saveKeystoreSession(tokens: HubServiceTokens) {
+    private fun saveKeystoreSession(tokens: HubServiceTokens, ownerAccount: String = HUB_ADMIN_USERNAME) {
         if (!keystoreCrypto.isAvailable()) return
-        val rawJson = json.encodeToString(HubServiceTokens.serializer(), tokens).toByteArray(Charsets.UTF_8)
-        val blob = keystoreCrypto.encrypt(rawJson)
-        storage.writeKeystoreSession(json.encodeToString(KeystoreSessionBlob.serializer(), blob))
+        runCatching {
+            val rawJson = json.encodeToString(HubServiceTokens.serializer(), tokens).toByteArray(Charsets.UTF_8)
+            val blob = keystoreCrypto.encrypt(rawJson).copy(ownerAccount = ownerAccount)
+            storage.writeKeystoreSession(json.encodeToString(KeystoreSessionBlob.serializer(), blob), ownerAccount)
+        }
     }
 
     private fun readVaultRecord(): StoredVaultRecord? {

@@ -20,10 +20,30 @@ DEFAULT_CONFIG_PATH = "/etc/liukoushui/offsite_backup.conf"
 DEFAULT_DEST_PATH = "liukoushui-backups/database"
 DEFAULT_RETENTION_DAYS = 30
 
+REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SECRET_SANITIZE_RE = re.compile(
-    r"(tk_[0-9a-f]{20,}|sk-[A-Za-z0-9_-]{20,}|pat_[A-Za-z0-9._-]{20,}|ya29\.[A-Za-z0-9._-]+|Bearer\s+\S+)",
+    r"(tk_[0-9a-fA-F]{20,}|sk-[A-Za-z0-9_-]{20,}|pat_[A-Za-z0-9._-]{20,}|ya29\.[A-Za-z0-9._-]+|Bearer\s+\S+|(?:access_token|refresh_token|client_secret)=\S+)",
     re.IGNORECASE,
 )
+
+
+def validate_remote_name(remote: str) -> str | None:
+    clean = (remote or "").strip().rstrip(":")
+    if not clean or not REMOTE_NAME_RE.match(clean):
+        return None
+    return clean
+
+
+def validate_dest_subpath(dest_subpath: str) -> str | None:
+    clean = (dest_subpath or "").strip().strip("/")
+    if not clean or clean.startswith("-"):
+        return None
+    if any(ch.isspace() or ord(ch) < 32 for ch in clean):
+        return None
+    parts = clean.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    return clean
 
 
 def write_json_atomic(output_path: str, payload: dict[str, Any]) -> None:
@@ -71,8 +91,11 @@ def resolve_target_remote(
     run_fn: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> tuple[str | None, bool, str | None]:
     """Return (remote_name, is_configured, error_summary)."""
-    if configured_remote:
-        return configured_remote.rstrip(":"), True, None
+    if configured_remote is not None and configured_remote.strip():
+        clean_remote = validate_remote_name(configured_remote)
+        if not clean_remote:
+            return None, True, f"非法 rclone 远端名称: {sanitize_error_summary(configured_remote)}"
+        return clean_remote, True, None
     if not rclone_bin:
         return None, False, "rclone binary not installed"
 
@@ -138,8 +161,8 @@ def sync_offsite_backups(
 
     if not is_configured or not remote or not resolved_bin:
         return {
-            "configured": False,
-            "status": "unconfigured",
+            "configured": bool(discovery_err and is_configured),
+            "status": "failed" if (discovery_err and is_configured) else "unconfigured",
             "remote": remote,
             "last_sync_epoch": sync_epoch,
             "last_sync_at": sync_at,
@@ -148,7 +171,32 @@ def sync_offsite_backups(
             "error_summary": discovery_err or "未配置可用 rclone 异地远端",
         }
 
-    target_uri = f"{remote}:{dest_subpath.strip('/')}"
+    if not isinstance(retention_days, int) or isinstance(retention_days, bool) or retention_days < 1:
+        return {
+            "configured": True,
+            "status": "failed",
+            "remote": remote,
+            "last_sync_epoch": sync_epoch,
+            "last_sync_at": sync_at,
+            "duration_seconds": round(time.monotonic() - start_ts, 1),
+            "retention_days": retention_days,
+            "error_summary": "OFFSITE_RETENTION_DAYS 必须为大于等于 1 的整数",
+        }
+
+    clean_dest = validate_dest_subpath(dest_subpath)
+    if not clean_dest:
+        return {
+            "configured": True,
+            "status": "failed",
+            "remote": remote,
+            "last_sync_epoch": sync_epoch,
+            "last_sync_at": sync_at,
+            "duration_seconds": round(time.monotonic() - start_ts, 1),
+            "retention_days": retention_days,
+            "error_summary": "非法 RCLONE_OFFSITE_DEST 路径（禁止为空、根目录或包含 ..）",
+        }
+
+    target_uri = f"{remote}:{clean_dest}"
     copy_cmd = [
         resolved_bin,
         "copy",
@@ -213,11 +261,26 @@ def sync_offsite_backups(
         }
 
     # Prune backups older than retention_days on remote only after copy succeeds
-    prune_cmd = [resolved_bin, "delete", target_uri, "--min-age", f"{retention_days}d"]
+    prune_cmd = [
+        resolved_bin,
+        "delete",
+        target_uri,
+        "--min-age",
+        f"{retention_days}d",
+        "--include",
+        "*.sql.gz",
+        "--include",
+        "*.db.gz",
+        "--include",
+        "*.tar.gz",
+    ]
+    prune_warning: str | None = None
     try:
-        run_fn(prune_cmd, capture_output=True, text=True, timeout=60, check=False)
-    except Exception:
-        pass
+        prune_proc = run_fn(prune_cmd, capture_output=True, text=True, timeout=60, check=False)
+        if getattr(prune_proc, "returncode", 0) != 0:
+            prune_warning = sanitize_error_summary(f"远端旧备份清理失败: {prune_proc.stderr or prune_proc.stdout}")
+    except Exception as exc:
+        prune_warning = sanitize_error_summary(f"远端旧备份清理异常: {exc}")
 
     return {
         "configured": True,
@@ -227,7 +290,7 @@ def sync_offsite_backups(
         "last_sync_at": sync_at,
         "duration_seconds": round(time.monotonic() - start_ts, 1),
         "retention_days": retention_days,
-        "error_summary": None,
+        "error_summary": prune_warning,
     }
 
 
@@ -240,7 +303,11 @@ def main() -> int:
     args = parser.parse_args()
 
     cfg = load_offsite_config(args.config)
-    retention = int(cfg.get("OFFSITE_RETENTION_DAYS", DEFAULT_RETENTION_DAYS))
+    raw_ret = str(cfg.get("OFFSITE_RETENTION_DAYS", DEFAULT_RETENTION_DAYS)).strip()
+    try:
+        retention = int(raw_ret)
+    except ValueError:
+        retention = 0
     result = sync_offsite_backups(
         backup_dir=args.backup_dir,
         dest_subpath=cfg.get("RCLONE_OFFSITE_DEST", DEFAULT_DEST_PATH),

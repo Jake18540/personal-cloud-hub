@@ -1,3 +1,4 @@
+import html
 import os
 import sys
 from pathlib import Path
@@ -11,7 +12,7 @@ from halo_deploy_utils import load_version_manifest, probe_service_status  # noq
 
 def get_latest_app_version():
     data = load_version_manifest()
-    return f"v{str(data['versionName']).strip()}"
+    return html.escape(f"v{str(data['versionName']).strip()}", quote=True)
 
 
 def build_portal_page_html(probe_fn=probe_service_status):
@@ -20,10 +21,7 @@ def build_portal_page_html(probe_fn=probe_service_status):
     blog_status, blog_status_text = probe_fn("https://example.com")
     app_status, _ = probe_fn("https://example.com/download")
     memos_status, memos_status_text = probe_fn("https://memos.example.com")
-    ops_status, ops_status_text = probe_fn(
-        "https://203.0.113.10:14854",
-        allow_protected_tls_error=True,
-    )
+    ops_status, ops_status_text = probe_fn("https://203.0.113.10:14854")
 
     app_status_text = app_version_label if app_status == "online" else f"{app_version_label} · 异常"
 
@@ -42,8 +40,8 @@ def build_portal_page_html(probe_fn=probe_service_status):
             "tags": ["VanBlog", "全栈技术", "生活随笔", "Markdown"],
             "primary_url": "https://example.com",
             "primary_label": "进入主站",
-            "secondary_url": "http://203.0.113.10",
-            "secondary_label": "IP 直连",
+            "secondary_url": "",
+            "secondary_label": "",
         },
         {
             "id": "app",
@@ -59,7 +57,7 @@ def build_portal_page_html(probe_fn=probe_service_status):
             "tags": ["Android", "Material 3", "Compose", "日记/待办双同步"],
             "primary_url": "https://example.com/download",
             "primary_label": "客户端介绍",
-            "secondary_url": "http://203.0.113.10/app/LiuKoushui.apk",
+            "secondary_url": "https://example.com/app/LiuKoushui.apk",
             "secondary_label": "APK 下载",
         },
         {

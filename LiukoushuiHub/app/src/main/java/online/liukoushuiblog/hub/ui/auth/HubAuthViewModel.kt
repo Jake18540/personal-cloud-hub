@@ -92,7 +92,7 @@ class HubAuthViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         phase = phase,
-                        hasQuickUnlockSession = vault.hasQuickUnlockSession(),
+                        hasQuickUnlockSession = vault.hasQuickUnlockSession(HubAccountScope.currentAccount()),
                         lockoutRemainingSeconds = vault.getRemainingLockoutSeconds()
                     )
                 }
@@ -118,22 +118,25 @@ class HubAuthViewModel @Inject constructor(
     private fun restoreRememberedSessionIfNeeded() {
         val currentAcc = HubAccountScope.currentAccount()
         if (vault.authPhase.value != HubAuthPhase.LOCKED) return
-        if (vault.isManuallyLocked() || !vault.isRememberLoginEnabled() || !vault.hasQuickUnlockSession()) return
+        if (vault.isManuallyLocked() || !vault.isRememberLoginEnabled() || !vault.hasQuickUnlockSession(currentAcc)) return
         if (hubAccountsClient.currentSessionToken().isBlank()) return
-        val restored = vault.unlockWithKeystoreBiometric()
+        val restored = vault.unlockWithKeystoreBiometric(currentAcc)
         if (restored is HubAuthResult.Success) {
             onUnlockedSuccess(restored.tokens, currentAcc)
         }
     }
 
-    private fun buildInitialState(): HubAuthUiState = HubAuthUiState(
-        phase = vault.refreshPhase(),
-        username = HubAccountScope.currentAccount().takeIf { vault.hasAccount() || vault.hasQuickUnlockSession() }.orEmpty(),
-        rememberLogin = vault.isRememberLoginEnabled(),
-        hasQuickUnlockSession = vault.hasQuickUnlockSession(),
-        lockoutRemainingSeconds = vault.getRemainingLockoutSeconds(),
-        serviceStatuses = serviceHealthRegistry.statuses.value
-    )
+    private fun buildInitialState(): HubAuthUiState {
+        val currentAcc = HubAccountScope.currentAccount()
+        return HubAuthUiState(
+            phase = vault.refreshPhase(),
+            username = currentAcc.takeIf { vault.hasAccount() || vault.hasQuickUnlockSession(currentAcc) }.orEmpty(),
+            rememberLogin = vault.isRememberLoginEnabled(),
+            hasQuickUnlockSession = vault.hasQuickUnlockSession(currentAcc),
+            lockoutRemainingSeconds = vault.getRemainingLockoutSeconds(),
+            serviceStatuses = serviceHealthRegistry.statuses.value
+        )
+    }
 
     private fun refreshLockoutTicker() {
         viewModelScope.launch {
@@ -281,8 +284,8 @@ class HubAuthViewModel @Inject constructor(
                     ),
                     ownerAccount = resolvedUser
                 )
-                if (!vault.adoptServerTokens(tokens, _uiState.value.rememberLogin)) {
-                    vault.updateTokens(tokens)
+                if (!vault.adoptServerTokens(tokens, _uiState.value.rememberLogin, ownerAccount = resolvedUser)) {
+                    vault.updateTokens(tokens, ownerAccount = resolvedUser)
                 }
                 onUnlockedSuccess(tokens, resolvedUser)
             } else {
@@ -293,13 +296,12 @@ class HubAuthViewModel @Inject constructor(
                             lockoutRemainingSeconds = res.lockoutRemainingSeconds.toLong()
                         )
                     }
-                } else if (requestedUser.equals(HubAccountScope.MAIN_ACCOUNT, ignoreCase = false) && vault.hasAccount()) {
-                    // 主账号若服务端未同步或离线，自动使用本机保险库主密码校验兜底，避免无法密码登录
-                    loginWithPassword(HubAccountScope.MAIN_ACCOUNT, password)
                 } else if (res.error != null && (res.error == "invalid credentials" || res.error == "locked")) {
                     _uiState.update { it.copy(errorMessage = "服务端登录失败：${res.error}") }
-                } else if (vault.hasAccount()) {
-                    // 服务端不可达时回退本地主密码解锁（离线优先）
+                } else if (requestedUser.equals(HubAccountScope.MAIN_ACCOUNT, ignoreCase = false) && vault.hasAccount()) {
+                    // 主账号仅在服务端不可达/离线时，自动使用本机保险库主密码校验兜底
+                    loginWithPassword(HubAccountScope.MAIN_ACCOUNT, password)
+                } else if (vault.hasAccount() && HubAccountScope.isMainAccount(requestedUser)) {
                     loginWithPassword(username, password)
                 } else {
                     _uiState.update { it.copy(errorMessage = "服务端连接失败，请检查网络或账号密码") }
@@ -309,7 +311,8 @@ class HubAuthViewModel @Inject constructor(
     }
 
     fun triggerBiometricUnlock(activity: FragmentActivity, silentIfUnavailable: Boolean = false) {
-        if (!vault.hasQuickUnlockSession()) {
+        val currentAcc = HubAccountScope.currentAccount()
+        if (!vault.hasQuickUnlockSession(currentAcc)) {
             if (!silentIfUnavailable) {
                 _uiState.update { it.copy(errorMessage = "请先使用密码登录一次以启用指纹解锁") }
             }
@@ -336,8 +339,9 @@ class HubAuthViewModel @Inject constructor(
             title = "解锁 LiuKoushuiHub",
             subtitle = "验证生物识别或锁屏密码以连接五项云服务",
             onSuccess = {
-                when (val res = vault.unlockWithKeystoreBiometric()) {
-                    is HubAuthResult.Success -> onUnlockedSuccess(res.tokens, HubAccountScope.currentAccount())
+                val activeAcc = HubAccountScope.currentAccount()
+                when (val res = vault.unlockWithKeystoreBiometric(activeAcc)) {
+                    is HubAuthResult.Success -> onUnlockedSuccess(res.tokens, activeAcc)
                     is HubAuthResult.LockedOut -> _uiState.update {
                         it.copy(lockoutRemainingSeconds = res.remainingSeconds, errorMessage = "请 ${res.remainingSeconds} 秒后重试")
                     }
@@ -572,7 +576,7 @@ class HubAuthViewModel @Inject constructor(
                     ),
                     ownerAccount = account
                 )
-            } else if (res.httpCode == 401) {
+            } else if (res.httpCode == 401 && HubAccountScope.normalizeAccountId(account) == HubAccountScope.currentAccount()) {
                 hubAccountsClient.clearSessionToken(account)
                 vault.lockSession(clearRememberedKeystore = false)
                 _uiState.update { it.copy(errorMessage = "服务端会话已过期或被吊销，请重新登录") }
@@ -595,8 +599,8 @@ class HubAuthViewModel @Inject constructor(
             todoAlarmScheduler.cancelAllForAccount(previousAccount)
         }
         HubAccountScope.switchTo(appContext, cleanUser)
-        // 2026-12-18：把“算出来的子域 blogBaseUrl”写回 vault 持久化。先 switchTo 再 updateTokens，避免写入旧账号作用域。
-        if (effectiveTokens != tokens) vault.updateTokens(effectiveTokens)
+        // 2026-12-18：把“算出来的子域 blogBaseUrl”写回 vault 持久化。先 switchTo 再 updateTokens，并明确 ownerAccount 防止串写主库。
+        if (effectiveTokens != tokens) vault.updateTokens(effectiveTokens, ownerAccount = cleanUser)
         // A3：换号不重启。关旧 Room、按 databaseNameFor 重建（AppDatabaseRuntime + 动态 DAO 代理），
         // 不再走 startActivity + Process.killProcess 的整进程重启老路。
         if (previousAccount != cleanUser) {

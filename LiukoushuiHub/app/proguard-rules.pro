@@ -59,7 +59,9 @@
 -keep class online.liukoushuiblog.hub.core.rag.** { *; }
 
 # Room
--keep class * extends androidx.room.RoomDatabase
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
 -dontwarn androidx.room.paging.**
 
 # A3 换号不重启：dynamicDao 动态代理实现 DAO 接口。必须保留 DAO 接口，禁止 R8 单实现去虚化

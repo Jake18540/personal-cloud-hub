@@ -1,5 +1,18 @@
 -- LiuKoushuiHub 问题反馈公开 API (OpenResty Native Lua 驱动)
-package.path = "/usr/share/nginx/html/feedback-api/?.lua;/usr/share/nginx/html/feedback-api/lib/?.lua;" .. package.path
+local _FB_PKG_PATH = "/usr/share/nginx/html/feedback-api/?.lua;/usr/share/nginx/html/feedback-api/lib/?.lua;"
+if not package.path:find(_FB_PKG_PATH, 1, true) then
+    package.path = _FB_PKG_PATH .. package.path
+end
+
+local function single_arg(v)
+    if type(v) == "table" then
+        v = v[1]
+    end
+    if type(v) ~= "string" then
+        return nil
+    end
+    return v
+end
 
 local cjson = require "cjson.safe"
 local json = require "json"
@@ -54,7 +67,7 @@ if method == "POST" then
     end
 
     local raw_data, err_json = cjson.decode(body_raw)
-    if not raw_data then
+    if type(raw_data) ~= "table" then
         json.error(400, 40001, "非法 JSON 格式: " .. (err_json or ""), nil, request_id)
     end
 
@@ -139,14 +152,14 @@ end
 --------------------------------------------------------------------------------
 if method == "GET" then
     local args = ngx.req.get_uri_args()
-    local limit = tonumber(args["limit"]) or 50
+    local limit = tonumber(single_arg(args["limit"])) or 50
     if limit < 1 then limit = 1 end
     if limit > 100 then limit = 100 end
 
-    local cursor = args["cursor"]
-    local filter_status = args["status"]
-    local filter_type = args["type"]
-    local filter_since = args["since"]
+    local cursor = single_arg(args["cursor"])
+    local filter_status = single_arg(args["status"])
+    local filter_type = single_arg(args["type"])
+    local filter_since = single_arg(args["since"])
 
     local items = {}
     local latest_updated = "1970-01-01T00:00:00Z"

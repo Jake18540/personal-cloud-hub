@@ -33,21 +33,29 @@ def issue(domain: str, username: str) -> dict:
     v = verify(d_clean)
     if not v.get("ok"):
         return {"ok": False, "step": "verify", "detail": v}
-    r = subprocess.run(
-        ["/root/.acme.sh/acme.sh", "--issue", "-d", d_clean, "--webroot",
-         "/opt/1panel/apps/openresty/openresty/root", "--keylength", "ec-256"],
-        capture_output=True, text=True, timeout=180)
+    try:
+        r = subprocess.run(
+            ["/root/.acme.sh/acme.sh", "--issue", "-d", d_clean, "--webroot",
+             "/opt/1panel/apps/openresty/openresty/root", "--keylength", "ec-256"],
+            capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "step": "acme", "error": "timeout"}
     if r.returncode != 0:
         return {"ok": False, "step": "acme", "detail": r.stdout[-400:] + r.stderr[-400:]}
     dest = (SSL_DIR / f"custom-{d_clean}").resolve()
     if dest.parent != SSL_DIR.resolve():
         return {"ok": False, "step": "validate", "error": "invalid_path"}
     dest.mkdir(parents=True, exist_ok=True)
-    inst = subprocess.run(
-        ["/root/.acme.sh/acme.sh", "--install-cert", "-d", d_clean, "--ecc",
-         "--key-file", str(dest / "privkey.pem"), "--fullchain-file", str(dest / "fullchain.pem"),
-         "--reloadcmd", "docker exec 1Panel-openresty-web4 nginx -s reload"],
-        capture_output=True, text=True, timeout=120)
+    import os
+    nginx_container = os.environ.get("OPENRESTY_CONTAINER", "1Panel-openresty-web4")
+    try:
+        inst = subprocess.run(
+            ["/root/.acme.sh/acme.sh", "--install-cert", "-d", d_clean, "--ecc",
+             "--key-file", str(dest / "privkey.pem"), "--fullchain-file", str(dest / "fullchain.pem"),
+             "--reloadcmd", f"docker exec {nginx_container} nginx -s reload"],
+            capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "step": "install", "error": "timeout"}
     if inst.returncode != 0:
         return {"ok": False, "step": "install", "detail": inst.stdout[-300:] + inst.stderr[-300:]}
     conf = (NGINX_DIR / f"hub-custom-{d_clean}.conf").resolve()
@@ -68,6 +76,7 @@ server {{
     server_name {d_clean};
     ssl_certificate /usr/local/openresty/nginx/conf/ssl/custom-{d_clean}/fullchain.pem;
     ssl_certificate_key /usr/local/openresty/nginx/conf/ssl/custom-{d_clean}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     location / {{
         default_type application/json;
@@ -75,15 +84,19 @@ server {{
     }}
 }}
 """, encoding="utf-8")
-    test_res = subprocess.run(["docker", "exec", "1Panel-openresty-web4", "nginx", "-t"], capture_output=True, text=True)
+    test_res = subprocess.run(["docker", "exec", nginx_container, "nginx", "-t"], capture_output=True, text=True)
     if test_res.returncode != 0:
         if prev_conf is not None:
             conf.write_text(prev_conf, encoding="utf-8")
         elif conf.exists():
             conf.unlink()
         return {"ok": False, "step": "nginx_test", "detail": (test_res.stdout + test_res.stderr)[-400:]}
-    reload_res = subprocess.run(["docker", "exec", "1Panel-openresty-web4", "nginx", "-s", "reload"], capture_output=True, text=True)
+    reload_res = subprocess.run(["docker", "exec", nginx_container, "nginx", "-s", "reload"], capture_output=True, text=True)
     if reload_res.returncode != 0:
+        if prev_conf is not None:
+            conf.write_text(prev_conf, encoding="utf-8")
+        elif conf.exists():
+            conf.unlink()
         return {"ok": False, "step": "nginx_reload", "detail": (reload_res.stdout + reload_res.stderr)[-400:]}
     return {"ok": True, "domain": d_clean, "cert": str(dest), "nginx": str(conf)}
 
@@ -94,8 +107,9 @@ def main() -> int:
     ap.add_argument("domain")
     ap.add_argument("--username", default="")
     a = ap.parse_args()
-    print(json.dumps(verify(a.domain) if a.action == "verify" else issue(a.domain, a.username), ensure_ascii=False))
-    return 0
+    res = verify(a.domain) if a.action == "verify" else issue(a.domain, a.username)
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if res.get("ok") else 1
 
 
 if __name__ == "__main__":

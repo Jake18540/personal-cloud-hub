@@ -59,6 +59,17 @@ open class TokenManager private constructor(
         private val KEY_CLIENT_ID = stringPreferencesKey("client_id")
         private val KEY_FEEDBACK_BASE_URL = stringPreferencesKey("feedback_base_url")
 
+        private fun scopedKey(base: String): Preferences.Key<String> {
+            val acc = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
+                .trim()
+                .replace(Regex("[^A-Za-z0-9_-]"), "_")
+            return if (acc.isBlank() || acc == online.liukoushuiblog.hub.core.security.HubAccountVault.HUB_ADMIN_USERNAME) {
+                stringPreferencesKey(base)
+            } else {
+                stringPreferencesKey("${base}__${acc}")
+            }
+        }
+
         private fun cleanBearerToken(raw: String?): String =
             raw?.ifBlank { null }?.trim()?.removePrefix("Bearer ")?.removePrefix("bearer ")?.trim().orEmpty()
 
@@ -179,6 +190,7 @@ open class TokenManager private constructor(
     private val _todoBaseUrlState = MutableStateFlow(AppConfig.DEFAULT_TODO_BASE_URL)
     private val _memosBaseUrlState = MutableStateFlow(AppConfig.DEFAULT_MEMOS_BASE_URL)
     private val _aiBaseUrlState = MutableStateFlow(AppConfig.DEFAULT_AI_BASE_URL)
+    private val _feedbackBaseUrlState = MutableStateFlow(AppConfig.DEFAULT_FEEDBACK_BASE_URL)
     private val _deepSeekModelState = MutableStateFlow(AppConfig.DEFAULT_AI_MODEL)
     private val _memosTokenOverrideState = MutableStateFlow("")
     private val _authEvents = MutableSharedFlow<HubAuthEvent>(extraBufferCapacity = 4)
@@ -194,19 +206,30 @@ open class TokenManager private constructor(
                     ctx.dataStore.data.collect { prefs ->
                         val dsMemosToken = cleanBearerToken(prefs[KEY_MEMOS_TOKEN])
                         val unlocked = vault?.getUnlockedTokensOrNull()
-                        if (dsMemosToken.isNotBlank() && unlocked != null) {
-                            // 迁移历史明文 DataStore memosToken 进入加密 Vault 并立即清除明文键
+                        if (dsMemosToken.isNotBlank() && unlocked != null &&
+                            online.liukoushuiblog.hub.core.security.HubAccountScope.isMainAccount(
+                                online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
+                            )
+                        ) {
+                            // 迁移历史明文 DataStore memosToken 进入加密 Vault 并立即清除明文键（仅主账号）
                             if (cachedMemosToken.isBlank()) {
                                 cachedMemosToken = dsMemosToken
                                 _memosTokenOverrideState.value = dsMemosToken
-                                vault.updateTokens(unlocked.copy(memosToken = dsMemosToken))
+                                vault.updateTokens(
+                                    unlocked.copy(memosToken = dsMemosToken),
+                                    ownerAccount = online.liukoushuiblog.hub.core.security.HubAccountVault.HUB_ADMIN_USERNAME
+                                )
                             }
                             runCatching { ctx.dataStore.edit { it.remove(KEY_MEMOS_TOKEN) } }
                         }
-                        cachedMemosUsername = prefs[KEY_MEMOS_USERNAME]?.ifBlank { null }
-                        cachedMemosUserId = prefs[KEY_MEMOS_USER_ID]?.ifBlank { null }
-                        cachedMemosUserRole = prefs[KEY_MEMOS_USER_ROLE]?.ifBlank { null } ?: "USER"
+                        cachedMemosUsername = prefs[scopedKey("memos_username")]?.ifBlank { null }
+                        cachedMemosUserId = prefs[scopedKey("memos_user_id")]?.ifBlank { null }
+                        cachedMemosUserRole = prefs[scopedKey("memos_user_role")]?.ifBlank { null } ?: "USER"
                         cachedClientId = prefs[KEY_CLIENT_ID]?.ifBlank { null }.orEmpty()
+                        prefs[KEY_FEEDBACK_BASE_URL]?.ifBlank { null }?.let {
+                            cachedFeedbackBaseUrl = sanitizeBaseUrl(it, AppConfig.DEFAULT_FEEDBACK_BASE_URL)
+                            _feedbackBaseUrlState.value = cachedFeedbackBaseUrl
+                        }
                         if (!initialLoadComplete.isCompleted) {
                             initialLoadComplete.complete(Unit)
                         }
@@ -235,17 +258,17 @@ open class TokenManager private constructor(
     val deepSeekApiKeyFlow: Flow<String> = _deepSeekApiKeyState.asStateFlow()
     val deepSeekModelFlow: Flow<String> = _deepSeekModelState.asStateFlow()
     val noticeAdminTokenFlow: Flow<String> = _noticeAdminTokenState.asStateFlow()
-    val feedbackBaseUrl: Flow<String> = kotlinx.coroutines.flow.flowOf(AppConfig.DEFAULT_FEEDBACK_BASE_URL)
+    val feedbackBaseUrl: Flow<String> = _feedbackBaseUrlState.asStateFlow()
 
     val memosTokenFlow: Flow<String> = _memosTokenOverrideState.asStateFlow()
     val memosUsernameFlow: Flow<String?> = dataStoreFlow.map {
-        it[KEY_MEMOS_USERNAME]?.ifBlank { null }
+        it[scopedKey("memos_username")]?.ifBlank { null }
     }
     val memosUserIdFlow: Flow<String?> = dataStoreFlow.map {
-        it[KEY_MEMOS_USER_ID]?.ifBlank { null }
+        it[scopedKey("memos_user_id")]?.ifBlank { null }
     }
     val memosUserRoleFlow: Flow<String> = dataStoreFlow.map {
-        it[KEY_MEMOS_USER_ROLE]?.ifBlank { null } ?: "USER"
+        it[scopedKey("memos_user_role")]?.ifBlank { null } ?: "USER"
     }
     val isMemosLoggedInFlow: Flow<Boolean> = _memosTokenOverrideState.map { it.isNotBlank() }
 
@@ -300,6 +323,9 @@ open class TokenManager private constructor(
     fun clearUnlockedTokensInMemory() {
         cachedVikunjaToken = ""
         cachedMemosToken = ""
+        cachedMemosUsername = null
+        cachedMemosUserId = null
+        cachedMemosUserRole = "USER"
         cachedVanBlogToken = ""
         cachedGithubPat = ""
         cachedDeepSeekApiKey = ""
@@ -320,6 +346,9 @@ open class TokenManager private constructor(
         _haloPatState.value = ""
         _noticeAdminTokenState.value = ""
         _blogBaseUrlState.value = AppConfig.DEFAULT_BLOG_BASE_URL
+        _todoBaseUrlState.value = AppConfig.DEFAULT_TODO_BASE_URL
+        _memosBaseUrlState.value = AppConfig.DEFAULT_MEMOS_BASE_URL
+        _aiBaseUrlState.value = AppConfig.DEFAULT_AI_BASE_URL
     }
 
     open fun getCachedHaloPat(): String = cachedHaloPat
@@ -374,6 +403,7 @@ open class TokenManager private constructor(
     suspend fun saveFeedbackBaseUrl(url: String) {
         val safeUrl = sanitizeBaseUrl(url, AppConfig.DEFAULT_FEEDBACK_BASE_URL)
         cachedFeedbackBaseUrl = safeUrl
+        _feedbackBaseUrlState.value = safeUrl
         dataStore?.edit { preferences ->
             preferences[KEY_FEEDBACK_BASE_URL] = safeUrl
         }
@@ -389,13 +419,13 @@ open class TokenManager private constructor(
     open suspend fun getMemosToken(): String = cleanBearerToken(cachedMemosToken)
 
     suspend fun getMemosUsername(): String? =
-        dataStore?.data?.first()?.get(KEY_MEMOS_USERNAME)?.ifBlank { null } ?: cachedMemosUsername
+        dataStore?.data?.first()?.get(scopedKey("memos_username"))?.ifBlank { null } ?: cachedMemosUsername
 
     suspend fun getMemosUserId(): String? =
-        dataStore?.data?.first()?.get(KEY_MEMOS_USER_ID)?.ifBlank { null } ?: cachedMemosUserId
+        dataStore?.data?.first()?.get(scopedKey("memos_user_id"))?.ifBlank { null } ?: cachedMemosUserId
 
     suspend fun getMemosUserRole(): String =
-        dataStore?.data?.first()?.get(KEY_MEMOS_USER_ROLE)?.ifBlank { null } ?: cachedMemosUserRole
+        dataStore?.data?.first()?.get(scopedKey("memos_user_role"))?.ifBlank { null } ?: cachedMemosUserRole
 
     suspend fun getMemosBaseUrl(): String = cachedMemosBaseUrl
 
@@ -420,11 +450,8 @@ open class TokenManager private constructor(
             vikunjaToken = vikunjaToken?.let(::cleanBearerToken) ?: current.vikunjaToken,
             memosToken = memosToken?.let(::cleanBearerToken) ?: current.memosToken
         )
-        if (vault?.updateTokens(updated) == true) {
-            applyUnlockedTokens(updated)
-        } else {
-            applyUnlockedTokens(updated)
-        }
+        vault?.updateTokens(updated, ownerAccount = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount())
+        applyUnlockedTokens(updated)
         // memosToken 统一仅写入加密 HubAccountVault，不再明文落 DataStore
         dataStore?.edit { it.remove(KEY_MEMOS_TOKEN) }
     }
@@ -434,9 +461,13 @@ open class TokenManager private constructor(
         val currentTok = cachedVikunjaToken.trim()
         if (!currentTok.startsWith("hubmt_")) return
         cachedVikunjaToken = ""
+        _vikunjaTokenState.value = ""
         vault?.getUnlockedTokensOrNull()?.let { cur ->
             if (cur.vikunjaToken.trim().startsWith("hubmt_")) {
-                vault.updateTokens(cur.copy(vikunjaToken = ""))
+                vault.updateTokens(
+                    cur.copy(vikunjaToken = ""),
+                    ownerAccount = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
+                )
             }
         }
     }
@@ -448,18 +479,21 @@ open class TokenManager private constructor(
             cachedMemosToken = cleanToken
             _memosTokenOverrideState.value = cleanToken
             vault?.getUnlockedTokensOrNull()?.let { cur ->
-                vault.updateTokens(cur.copy(memosToken = cleanToken))
+                vault.updateTokens(
+                    cur.copy(memosToken = cleanToken),
+                    ownerAccount = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
+                )
             }
         }
         if (userId != null) cachedMemosUserId = userId
         if (role != null) cachedMemosUserRole = role
 
         dataStore?.edit { preferences ->
-            if (username != null) preferences[KEY_MEMOS_USERNAME] = username
+            if (username != null) preferences[scopedKey("memos_username")] = username
             // memosToken 统一走 HubAccountVault 加密存储，不再明文落 DataStore
             preferences.remove(KEY_MEMOS_TOKEN)
-            if (userId != null) preferences[KEY_MEMOS_USER_ID] = userId
-            if (role != null) preferences[KEY_MEMOS_USER_ROLE] = role
+            if (userId != null) preferences[scopedKey("memos_user_id")] = userId
+            if (role != null) preferences[scopedKey("memos_user_role")] = role
             val legacyPasswordKey = stringPreferencesKey("memos_password")
             preferences.remove(legacyPasswordKey)
         }
@@ -472,13 +506,16 @@ open class TokenManager private constructor(
         cachedMemosUserId = null
         cachedMemosUserRole = "USER"
         vault?.getUnlockedTokensOrNull()?.let { cur ->
-            vault.updateTokens(cur.copy(memosToken = ""))
+            vault.updateTokens(
+                cur.copy(memosToken = ""),
+                ownerAccount = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
+            )
         }
         dataStore?.edit { preferences ->
             preferences.remove(KEY_MEMOS_TOKEN)
-            preferences.remove(KEY_MEMOS_USERNAME)
-            preferences.remove(KEY_MEMOS_USER_ID)
-            preferences.remove(KEY_MEMOS_USER_ROLE)
+            preferences.remove(scopedKey("memos_username"))
+            preferences.remove(scopedKey("memos_user_id"))
+            preferences.remove(scopedKey("memos_user_role"))
             val legacyPasswordKey = stringPreferencesKey("memos_password")
             preferences.remove(legacyPasswordKey)
         }
@@ -501,7 +538,10 @@ open class TokenManager private constructor(
             vikunjaBaseUrl = sanitizeBaseUrl(todoUrl, AppConfig.DEFAULT_TODO_BASE_URL),
             memosBaseUrl = memosUrl?.let { sanitizeBaseUrl(it, AppConfig.DEFAULT_MEMOS_BASE_URL) } ?: current.memosBaseUrl
         )
-        vault.updateTokens(updated)
+        vault.updateTokens(
+            updated,
+            ownerAccount = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
+        )
         applyUnlockedTokens(updated)
     }
 
@@ -513,7 +553,10 @@ open class TokenManager private constructor(
         )
         cachedDeepSeekModel = model.trim().ifBlank { AppConfig.DEFAULT_AI_MODEL }
         _deepSeekModelState.value = cachedDeepSeekModel
-        vault.updateTokens(updated)
+        vault.updateTokens(
+            updated,
+            ownerAccount = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
+        )
         applyUnlockedTokens(updated)
     }
 
@@ -526,7 +569,10 @@ open class TokenManager private constructor(
         val clean = cleanBearerToken(token)
         val cur = vault?.getUnlockedTokensOrNull() ?: return
         val updated = cur.copy(vanblogToken = clean)
-        vault.updateTokens(updated)
+        vault.updateTokens(
+            updated,
+            ownerAccount = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
+        )
         applyUnlockedTokens(updated)
     }
 
@@ -538,7 +584,10 @@ open class TokenManager private constructor(
         _vanBlogTokenState.value = ""
         vault?.getUnlockedTokensOrNull()?.let { cur ->
             if (cur.vanblogToken.isNotBlank()) {
-                vault.updateTokens(cur.copy(vanblogToken = ""))
+                vault.updateTokens(
+                    cur.copy(vanblogToken = ""),
+                    ownerAccount = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
+                )
             }
         }
         if (hadToken) {
@@ -550,7 +599,10 @@ open class TokenManager private constructor(
     suspend fun saveTodoProjectId(projectId: Long) {
         cachedTodoProjectId = projectId.coerceAtLeast(0L)
         vault?.getUnlockedTokensOrNull()?.let { cur ->
-            vault.updateTokens(cur.copy(todoProjectId = cachedTodoProjectId))
+            vault.updateTokens(
+                cur.copy(todoProjectId = cachedTodoProjectId),
+                ownerAccount = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
+            )
         }
     }
 
@@ -559,7 +611,10 @@ open class TokenManager private constructor(
         cachedNoticeAdminToken = safeToken
         _noticeAdminTokenState.value = safeToken
         vault?.getUnlockedTokensOrNull()?.let { cur ->
-            vault.updateTokens(cur.copy(noticeAdminToken = safeToken))
+            vault.updateTokens(
+                cur.copy(noticeAdminToken = safeToken),
+                ownerAccount = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
+            )
         }
     }
 }

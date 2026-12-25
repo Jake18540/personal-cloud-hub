@@ -995,12 +995,19 @@
       // 仅归一化真实换行 CRLF/CR -> LF，与后端 api.lua 及客户端渲染一致，不改写字面量 \n 或 /n
       s = s.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 
-      // 转义 HTML
-      s = s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      // 转义 HTML (含引号)
+      const escHtml = (val) => String(val)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+      s = escHtml(s);
 
-      // 恢复 URL
+      // 恢复 URL（仅允许 http/https，并确保属性安全转义）
       urls.forEach((u, i) => {
-        s = s.replace(new RegExp(`__URL_${i}__`, 'g'), u);
+        const safeUrl = /^https?:\/\//i.test(u) ? escHtml(u) : "";
+        s = s.replace(`__URL_${i}__`, safeUrl);
       });
 
       // 粗体
@@ -1010,7 +1017,7 @@
       // 代码
       s = s.replace(/`(.*?)`/g, '<code>$1</code>');
       // 链接
-      s = s.replace(/\[(.*?)\]\((https?:\/\/.*?)\)/g, '<a href="$2" target="_blank" style="color:#38bdf8; text-decoration: underline;">$1</a>');
+      s = s.replace(/\[(.*?)\]\((https?:\/\/[^\s)]+?)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" style="color:#38bdf8; text-decoration: underline;">$1</a>');
 
       // 分段与列表
       const lines = s.split("\n");
@@ -1054,10 +1061,11 @@
       document.getElementById("titleCount").textContent = `${title.length} / 40`;
 
       const banner = document.getElementById("previewBanner");
-      if (imageUrl) {
+      if (imageUrl && /^https?:\/\//i.test(imageUrl)) {
         banner.src = imageUrl;
         banner.classList.add("visible");
       } else {
+        banner.removeAttribute("src");
         banner.classList.remove("visible");
       }
 

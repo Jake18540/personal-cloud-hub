@@ -1,8 +1,16 @@
 -- LiuKoushuiHub 动态公告发布管理 API (OpenResty Native Lua)
 local cjson = require "cjson.safe"
 
--- 跨域资源共享 (CORS) 响应头
-ngx.header["Access-Control-Allow-Origin"] = "*"
+-- 跨域资源共享 (CORS) 响应头（仅允许受信任管理域，不再对任意来源回显通配符）
+local ALLOWED_ORIGINS = {
+    ["https://notice.example.com"] = true,
+    ["https://example.com"] = true,
+}
+local req_origin = ngx.req.get_headers()["Origin"]
+if type(req_origin) == "string" and ALLOWED_ORIGINS[req_origin] then
+    ngx.header["Access-Control-Allow-Origin"] = req_origin
+    ngx.header["Vary"] = "Origin"
+end
 ngx.header["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
 ngx.header["Access-Control-Allow-Headers"] = "Content-Type, X-Notice-Token"
 ngx.header["Content-Type"] = "application/json; charset=utf-8"
@@ -98,15 +106,25 @@ local function generate_notice_id(parts)
     return string.format("notice_%08x%08x", h1, h2)
 end
 
--- 获取当前生效的管理员 Token (优先从 Web 根目录外的 secrets 目录读取)
+-- 获取当前生效的管理员 Token (优先从 Web 根目录外的 secrets 目录读取，跳过空行与 # 注释行)
 local function get_configured_secret()
     for _, path in ipairs({ PRIMARY_SECRET_KEY_FILE, LEGACY_SECRET_KEY_FILE }) do
         local f = io.open(path, "r")
         if f then
-            local token = f:read("*l")
+            local token = nil
+            local raw = f:read("*a")
             f:close()
+            if type(raw) == "string" then
+                for line in raw:gmatch("[^\r\n]+") do
+                    local trimmed = line:match("^%s*(.-)%s*$")
+                    if trimmed and trimmed ~= "" and trimmed:sub(1, 1) ~= "#" then
+                        token = trimmed
+                        break
+                    end
+                end
+            end
             if token and token ~= "" then
-                return token:match("^%s*(.-)%s*$")
+                return token
             end
         end
     end
@@ -130,13 +148,12 @@ local function const_time_eq(a, b)
     return diff == 0
 end
 
--- 校验 Token
+-- 校验 Token（仅允许请求头 X-Notice-Token，禁止 query 参数避免令牌泄露到日志/Referer）
 local function verify_auth()
     local headers = ngx.req.get_headers()
     local client_token = headers["X-Notice-Token"]
-    if not client_token or client_token == "" then
-        local uri_args = ngx.req.get_uri_args()
-        client_token = uri_args["token"]
+    if type(client_token) == "table" then
+        client_token = nil
     end
 
     local server_token = get_configured_secret()
@@ -269,13 +286,52 @@ elseif method == "POST" then
     payload.title = raw_title
 
     local clean_content = sanitize_notice_content(payload.content)
+    if #clean_content > 65536 then
+        ngx.status = 400
+        ngx.say(cjson.encode({ code = 400, message = "公告正文长度不能超过 65536 字节" }))
+        ngx.exit(400)
+    end
+    local VALID_NOTICE_TYPES = { DIALOG = true, BANNER = true, FORCE_UPDATE = true, SILENT = true }
     local notice_type = opt_nonempty_str(payload.type) or "DIALOG"
-    local priority = tonumber(payload.priority) or 100
+    if not VALID_NOTICE_TYPES[notice_type] then
+        ngx.status = 400
+        ngx.say(cjson.encode({ code = 400, message = "type 枚举值无效" }))
+        ngx.exit(400)
+    end
+    local priority = math.floor(tonumber(payload.priority) or 100)
+    if priority < 0 or priority > 10000 then
+        ngx.status = 400
+        ngx.say(cjson.encode({ code = 400, message = "priority 需在 0 至 10000 之间" }))
+        ngx.exit(400)
+    end
+    local VALID_FREQUENCIES = { ONCE = true, ONCE_PER_DAY = true, ONCE_PER_VERSION = true, ALWAYS = true }
     local frequency = opt_nonempty_str(payload.frequency) or "ONCE"
+    if not VALID_FREQUENCIES[frequency] then
+        ngx.status = 400
+        ngx.say(cjson.encode({ code = 400, message = "frequency 枚举值无效" }))
+        ngx.exit(400)
+    end
 
-    -- 按钮动作配置（严格按 string 类型校验，避免 cjson.null userdata 触发运行时错误）
+    -- 按钮动作配置（严格按 string 类型与安全协议校验）
+    local function is_safe_url(u, allow_hub)
+        if type(u) ~= "string" then return false end
+        local lower = u:lower()
+        if lower:sub(1, 8) == "https://" or lower:sub(1, 7) == "http://" then
+            return true
+        end
+        if allow_hub and lower:sub(1, 6) == "hub://" then
+            return true
+        end
+        return false
+    end
+
     local actions = {}
     local action_url = opt_nonempty_str(payload.actionUrl)
+    if action_url and not is_safe_url(action_url, true) then
+        ngx.status = 400
+        ngx.say(cjson.encode({ code = 400, message = "actionUrl 仅允许 https://、http:// 或 hub:// 协议" }))
+        ngx.exit(400)
+    end
     local action_text = opt_nonempty_str(payload.actionText) or "我知道了"
 
     if action_url then
@@ -312,7 +368,11 @@ elseif method == "POST" then
         if not y then return false end
         local yn, mn, dn = tonumber(y), tonumber(m), tonumber(d)
         local hhn, mmn, ssn = tonumber(hh), tonumber(mm), (ss ~= "" and tonumber(ss) or 0)
-        if not (yn >= 1970 and mn >= 1 and mn <= 12 and dn >= 1 and dn <= 31 and hhn <= 23 and mmn <= 59 and ssn <= 59) then
+        local max_days = ({ 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 })[mn] or 0
+        if mn == 2 and ((yn % 4 == 0 and yn % 100 ~= 0) or (yn % 400 == 0)) then
+            max_days = 29
+        end
+        if not (yn >= 1970 and mn >= 1 and mn <= 12 and dn >= 1 and dn <= max_days and hhn <= 23 and mmn <= 59 and ssn <= 59) then
             return false
         end
         if tz == "" or tz == "Z" or tz == "z" then
@@ -351,6 +411,11 @@ elseif method == "POST" then
     end
 
     local image_url = opt_nonempty_str(payload.imageUrl)
+    if image_url and not is_safe_url(image_url, false) then
+        ngx.status = 400
+        ngx.say(cjson.encode({ code = 400, message = "imageUrl 仅允许 https:// 或 http:// 协议" }))
+        ngx.exit(400)
+    end
 
     local explicit_id = type(payload.id) == "string" and payload.id:match("^%s*(.-)%s*$") or ""
     local notice_id = explicit_id ~= "" and explicit_id or generate_notice_id({

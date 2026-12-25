@@ -15,6 +15,11 @@ object AppDatabaseRuntime {
     @Volatile
     private var database: AppDatabase? = null
 
+    @Volatile
+    private var generation: Long = 0L
+
+    fun currentGeneration(): Long = generation
+
     fun current(context: Context): AppDatabase {
         database?.let { return it }
         synchronized(this) {
@@ -23,25 +28,15 @@ object AppDatabaseRuntime {
         }
     }
 
-    /** 切换账号后：关闭旧 Room、按新账号库名重建、刷新 opened 标记。 */
+    /** 切换账号后：递增代次、关闭旧 Room、按新账号库名重建、刷新 opened 标记。 */
     fun switchTo(context: Context, account: String) {
         synchronized(this) {
+            generation += 1L
             val old = database
             database = null
             runCatching { old?.close() }
             HubAccountScope.markDatabaseOpened()
             database = build(context, account)
-        }
-    }
-
-    /** 刷新当前（已确认）账号的库，不重建（例如只刷新 DAO 引用场景）。 */
-    fun currentFor(context: Context, account: String): AppDatabase {
-        synchronized(this) {
-            val old = database
-            database = null
-            runCatching { old?.close() }
-            HubAccountScope.markDatabaseOpened()
-            return build(context, account).also { database = it }
         }
     }
 

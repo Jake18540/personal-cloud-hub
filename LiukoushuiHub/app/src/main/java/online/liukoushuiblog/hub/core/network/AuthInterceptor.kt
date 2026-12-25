@@ -64,8 +64,13 @@ class AuthInterceptor @Inject constructor(
             return chain.proceed(requestBuilder.build())
         }
 
-        // 3. VanBlog 管理端接口注入独立 token 请求头（VanBlog 协议使用小写 token 头，非 Bearer）
-        if (effectiveUrl.encodedPath.startsWith("/api/admin/")) {
+        // 3. VanBlog 管理端接口注入独立 token 请求头（仅发往受信任博客源站，防止凭据泄露至第三方域名）
+        val blogOrigin = tokenManager.getCachedBlogBaseUrl().toHttpUrlOrNull()
+        val isTrustedBlogOrigin = blogOrigin != null &&
+                effectiveUrl.scheme.equals(blogOrigin.scheme, ignoreCase = true) &&
+                effectiveUrl.host.equals(blogOrigin.host, ignoreCase = true) &&
+                effectiveUrl.port == blogOrigin.port
+        if (isTrustedBlogOrigin && effectiveUrl.encodedPath.startsWith("/api/admin/")) {
             val vbToken = tokenManager.getCachedVanBlogToken().trim().removePrefix("Bearer ").removePrefix("bearer ").trim()
             if (vbToken.isNotBlank()) {
                 requestBuilder.header("token", vbToken)
@@ -73,26 +78,37 @@ class AuthInterceptor @Inject constructor(
         }
 
         // 3b. 兼容保留路径：旧 Halo 后端接口 PAT 注入（如有残留回源）
-        if (effectiveUrl.encodedPath.startsWith("/apis/")) {
+        if (isTrustedBlogOrigin && effectiveUrl.encodedPath.startsWith("/apis/")) {
             val pat = tokenManager.getCachedHaloPat().trim().removePrefix("Bearer ").removePrefix("bearer ").trim()
             if (pat.isNotBlank()) {
                 requestBuilder.header("Authorization", "Bearer $pat")
             }
         }
 
-        // 4. 日记接口及附件文件资源自动注入 Memos Token
+        // 4. 日记接口及附件文件资源自动注入 Memos Token（严格校验源站）
+        val memosOrigin = tokenManager.getCachedMemosBaseUrl().toHttpUrlOrNull()
+        val isTrustedMemosOrigin = memosOrigin != null &&
+                effectiveUrl.scheme.equals(memosOrigin.scheme, ignoreCase = true) &&
+                effectiveUrl.host.equals(memosOrigin.host, ignoreCase = true) &&
+                effectiveUrl.port == memosOrigin.port
+        val todoOrigin = tokenManager.getCachedTodoBaseUrl().toHttpUrlOrNull()
+        val isTrustedTodoOrigin = todoOrigin != null &&
+                effectiveUrl.scheme.equals(todoOrigin.scheme, ignoreCase = true) &&
+                effectiveUrl.host.equals(todoOrigin.host, ignoreCase = true) &&
+                effectiveUrl.port == todoOrigin.port
+
         val isMemosRequest = path.startsWith("/api/v1/memos") || path.startsWith("/api/v1/auth") ||
                 path.startsWith("/api/v1/resources") || path.startsWith("/file/") ||
                 path.startsWith("/api/v1/users") || path.startsWith("/api/v1/attachments")
         val isMemosAuthEndpoint = urlStr.contains("/api/v1/auth/signin") ||
                 (originalRequest.method == "POST" && effectiveUrl.encodedPath.endsWith("/api/v1/users"))
 
-        if (isMemosRequest && !isMemosAuthEndpoint && (urlStr.contains("/api/v1/") || urlStr.contains("/file/"))) {
+        if (isMemosRequest && isTrustedMemosOrigin && !isMemosAuthEndpoint && (urlStr.contains("/api/v1/") || urlStr.contains("/file/"))) {
             val memosToken = tokenManager.awaitMemosTokenBlocking()
             if (memosToken.isNotBlank()) {
                 requestBuilder.header("Authorization", "Bearer $memosToken")
             }
-        } else if (!isMemosRequest && effectiveUrl.encodedPath.contains("/api/v1/")) {
+        } else if (!isMemosRequest && isTrustedTodoOrigin && effectiveUrl.encodedPath.contains("/api/v1/")) {
             // 5. Vikunja后端接口自动注入 Token / JWT
             val token = tokenManager.getCachedVikunjaToken().trim().removePrefix("Bearer ").removePrefix("bearer ").trim()
             if (token.isNotBlank()) {
@@ -102,9 +118,12 @@ class AuthInterceptor @Inject constructor(
 
         val builtRequest = requestBuilder.build()
         val response = chain.proceed(builtRequest)
+        val sentVbToken = builtRequest.header("token").orEmpty().trim()
         if (response.code == 401 &&
+            isTrustedBlogOrigin &&
             effectiveUrl.encodedPath.startsWith("/api/admin/") &&
-            !builtRequest.header("token").isNullOrBlank()
+            sentVbToken.isNotBlank() &&
+            tokenManager.getCachedVanBlogToken().trim().removePrefix("Bearer ").removePrefix("bearer ").trim() == sentVbToken
         ) {
             tokenManager.clearExpiredVanBlogToken()
         }

@@ -186,7 +186,6 @@ fun TodoDashboardScreen(
     var itemToDelete by remember { mutableStateOf<TodoItem?>(null) }
     var detailTodoId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showCompleted by rememberSaveable { mutableStateOf(false) }
-    var showKeepAlivePromptDialog by rememberSaveable { mutableStateOf(false) }
     var showClearDeadLetterDialog by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -698,19 +697,6 @@ fun TodoDashboardScreen(
             onDismiss = {
                 showAiQuickAddSheet = false
                 viewModel.clearAiQuickAdd()
-            }
-        )
-    }
-
-    if (showKeepAlivePromptDialog) {
-        KeepAliveGuidanceDialog(
-            onDismiss = {
-                AutoStartHelper.setPromptedAutoStart(context, true)
-                showKeepAlivePromptDialog = false
-            },
-            onConfirm = {
-                AutoStartHelper.requestNextMissingPermission(context)
-                showKeepAlivePromptDialog = false
             }
         )
     }

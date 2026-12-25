@@ -112,17 +112,6 @@ def probe_service_status(
 
     try:
         code = _probe_with_fallback(None)
-    except urllib.error.URLError as err:
-        if allow_protected_tls_error and isinstance(getattr(err, "reason", None), ssl.SSLCertVerificationError):
-            unverified = ssl._create_unverified_context()
-            try:
-                code = _probe_with_fallback(unverified)
-            except urllib.error.HTTPError as inner_err:
-                code = inner_err.code
-            except Exception:
-                return ("degraded", "服务异常")
-        else:
-            return ("degraded", "服务异常")
     except urllib.error.HTTPError as err:
         code = err.code
     except Exception:

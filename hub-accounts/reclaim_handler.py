@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -25,27 +26,15 @@ TENANT_BACKUPS_DIR = Path(os.environ.get("HUB_TENANT_BACKUPS_DIR", "/data/backup
 
 
 def _load_env() -> dict[str, str]:
-    env_path = Path(os.environ.get("HUB_ACCOUNTS_ENV_FILE", "/etc/hub-accounts/hub-accounts.env"))
-    env: dict[str, str] = {}
-    if env_path.exists():
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            if "=" in line and not line.lstrip().startswith("#"):
-                k, v = line.split("=", 1)
-                clean_v = v.strip()
-                if len(clean_v) >= 2 and clean_v[0] == clean_v[-1] and clean_v[0] in ('"', "'"):
-                    clean_v = clean_v[1:-1]
-                env[k.strip()] = clean_v
-    for k, v in os.environ.items():
-        clean_v = v.strip()
-        if len(clean_v) >= 2 and clean_v[0] == clean_v[-1] and clean_v[0] in ('"', "'"):
-            clean_v = clean_v[1:-1]
-        env.setdefault(k, clean_v)
-    return env
+    return hub.load_env_file()
 
 
 def _store(env: dict[str, str]) -> hub.HubAccountsStore:
+    master = (env.get("HUB_ACCOUNTS_MASTER_KEY") or "").strip()
+    if not master:
+        raise SystemExit("HUB_ACCOUNTS_MASTER_KEY must be non-empty")
     data_file = env.get("HUB_ACCOUNTS_DATA_FILE", "/data/hub-accounts/accounts.json")
-    return hub.HubAccountsStore(data_file, hub._unb64(env["HUB_ACCOUNTS_MASTER_KEY"]))
+    return hub.HubAccountsStore(data_file, hub._unb64(master))
 
 
 def _cleanup_runtime_artifacts(username: str, env: dict[str, str]) -> dict:
@@ -66,21 +55,25 @@ def _cleanup_runtime_artifacts(username: str, env: dict[str, str]) -> dict:
         detail["dns"] = {"ok": False, "skipped": str(e)[:120]}
 
     # 备份保留期：先把租户数据目录打包进 /data/backups/tenants/ 保留 5 天后由定时任务清理，再移除活动目录
-    src = VANBLOG_APPS_DIR / f"vanblog-{username}"
+    apps_dir = Path(env.get("HUB_VANBLOG_APPS_DIR", str(VANBLOG_APPS_DIR)))
+    backups_dir = Path(env.get("HUB_TENANT_BACKUPS_DIR", str(TENANT_BACKUPS_DIR)))
+    nginx_dir = Path(env.get("HUB_NGINX_TENANT_DIR", str(NGINX_TENANT_DIR)))
+    src = apps_dir / f"vanblog-{username}"
     if src.exists():
-        TENANT_BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
-        archive_path = TENANT_BACKUPS_DIR / f"vanblog-{username}-{int(time.time())}.tar.gz"
+        backups_dir.mkdir(parents=True, exist_ok=True)
+        archive_path = backups_dir / f"vanblog-{username}-{int(time.time())}.tar.gz"
         tar_res = subprocess.run(["tar", "-czf", str(archive_path), str(src)], capture_output=True, text=True, check=False)
         detail["backup"] = {"archive": str(archive_path), "rc": tar_res.returncode}
         if tar_res.returncode == 0:
             shutil.rmtree(src, ignore_errors=True)
 
-    conf_file = NGINX_TENANT_DIR / f"hub-tenant-{username}.example.com.conf"
+    conf_file = nginx_dir / f"hub-tenant-{username}.example.com.conf"
     if conf_file.exists():
         conf_file.unlink(missing_ok=True)
         nginx_container = env.get("OPENRESTY_CONTAINER", "1Panel-openresty-web4")
-        subprocess.run(["docker", "exec", nginx_container, "nginx", "-s", "reload"], capture_output=True, text=True, check=False)
+        r_res = subprocess.run(["docker", "exec", nginx_container, "nginx", "-s", "reload"], capture_output=True, text=True, check=False)
         detail["nginx_removed"] = str(conf_file)
+        detail["nginx_reload_rc"] = r_res.returncode
 
     # 同步清理 Vikunja 与 Memos 上的用户，防止同一邮箱再次注册时邮箱唯一约束冲突
     vik_bin = Path(env.get("VIKUNJA_BIN", "/usr/local/bin/vikunja"))
@@ -101,7 +94,7 @@ def reclaim_account(store: hub.HubAccountsStore, username: str, run: bool = Fals
     clean_user = (username or "").strip()
     if not clean_user or not hub.VALID_USERNAME_RE.match(clean_user):
         return 1, {"ok": False, "error": "invalid_username"}
-    if clean_user == "LiuKoushui":
+    if clean_user.lower() == hub.ADMIN_USERNAME.lower():
         return 1, {"ok": False, "error": "cannot_delete_main_account"}
     if not store.has_account(clean_user):
         return 1, {"ok": False, "error": "account_not_found"}
@@ -121,7 +114,7 @@ def reclaim_account(store: hub.HubAccountsStore, username: str, run: bool = Fals
             import apply_handler
             memos_base = env.get("HUB_ACCOUNTS_MEMOS_BASE_URL", "http://127.0.0.1:5230").rstrip("/")
             memos_admin = env.get("MEMOS_ADMIN_TOKEN", "") or apply_handler._read_store_admin_token(store, "memos")
-            if memos_admin and clean_user.lower() != "liukoushui":
+            if memos_admin and clean_user.lower() != hub.ADMIN_USERNAME.lower():
                 req = urllib.request.Request(
                     f"{memos_base}/api/v1/users/{urllib.parse.quote(clean_user)}",
                     method="DELETE",
@@ -164,7 +157,11 @@ def _daemon_delete(username: str, run: bool, env: dict[str, str]) -> tuple[int, 
             data = json.loads(r.read().decode("utf-8") or "{}")
             return (0 if data.get("ok") else 1), data
     except urllib.error.HTTPError as e:
-        return 1, json.loads(e.read().decode("utf-8", "replace") or '{"ok":false}')
+        raw_err = e.read().decode("utf-8", "replace")
+        try:
+            return 1, json.loads(raw_err or '{"ok":false}')
+        except Exception:
+            return 1, {"ok": False, "http": e.code, "error": raw_err[:200]}
 
 
 def main() -> int:

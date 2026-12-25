@@ -192,11 +192,21 @@ object MemosArchiveExporter {
             }
             var conn: HttpURLConnection? = null
             try {
+                val allowedOrigin = runCatching {
+                    val baseUrl = online.liukoushuiblog.hub.core.datastore.TokenManager.instance?.getCachedMemosBaseUrl()
+                    if (!baseUrl.isNullOrBlank()) java.net.URI(baseUrl) else null
+                }.getOrNull()
+                val targetUri = runCatching { java.net.URI(sourceUrl) }.getOrNull()
+                val sendAuth = !authToken.isNullOrBlank() && allowedOrigin != null && targetUri != null &&
+                        targetUri.scheme.equals(allowedOrigin.scheme, ignoreCase = true) &&
+                        targetUri.host.equals(allowedOrigin.host, ignoreCase = true) &&
+                        ((if (targetUri.port == -1) if (targetUri.scheme.equals("https", true)) 443 else 80 else targetUri.port) ==
+                                (if (allowedOrigin.port == -1) if (allowedOrigin.scheme.equals("https", true)) 443 else 80 else allowedOrigin.port))
                 conn = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 5000
                     readTimeout = 8000
-                    instanceFollowRedirects = true
-                    if (!authToken.isNullOrBlank()) {
+                    instanceFollowRedirects = !sendAuth
+                    if (sendAuth) {
                         setRequestProperty("Authorization", "Bearer $authToken")
                     }
                 }

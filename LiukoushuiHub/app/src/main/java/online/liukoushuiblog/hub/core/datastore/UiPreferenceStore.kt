@@ -55,7 +55,7 @@ open class UiPreferenceStore private constructor(
 
     open val searchHistoryFlow: Flow<List<String>>
         get() = context?.uiDataStore?.data?.map { prefs ->
-            decodeSearchHistory(prefs[KEY_SEARCH_HISTORY])
+            decodeSearchHistory(prefs[scopedKey("search_history_json")])
         } ?: testSearchHistory
 
     open suspend fun setThemeMode(mode: AppThemeMode) {
@@ -82,8 +82,9 @@ open class UiPreferenceStore private constructor(
             return
         }
         ctx.uiDataStore.edit { prefs ->
-            val current = decodeSearchHistory(prefs[KEY_SEARCH_HISTORY])
-            prefs[KEY_SEARCH_HISTORY] = HISTORY_JSON.encodeToString(mergeSearchHistory(current, clean))
+            val key = scopedKey("search_history_json")
+            val current = decodeSearchHistory(prefs[key])
+            prefs[key] = HISTORY_JSON.encodeToString(mergeSearchHistory(current, clean))
         }
     }
 
@@ -94,8 +95,9 @@ open class UiPreferenceStore private constructor(
             return
         }
         ctx.uiDataStore.edit { prefs ->
-            val current = decodeSearchHistory(prefs[KEY_SEARCH_HISTORY]).filterNot { it == clean }
-            prefs[KEY_SEARCH_HISTORY] = HISTORY_JSON.encodeToString(current)
+            val key = scopedKey("search_history_json")
+            val current = decodeSearchHistory(prefs[key]).filterNot { it == clean }
+            prefs[key] = HISTORY_JSON.encodeToString(current)
         }
     }
 
@@ -104,15 +106,15 @@ open class UiPreferenceStore private constructor(
             testSearchHistory.value = emptyList()
             return
         }
-        ctx.uiDataStore.edit { it.remove(KEY_SEARCH_HISTORY) }
+        ctx.uiDataStore.edit { it.remove(scopedKey("search_history_json")) }
     }
 
     open suspend fun getCachedDailySuggestion(dateKey: String): String? {
         val ctx = context ?: return testDailySuggestionPair?.takeIf { it.first == dateKey }?.second
         return runCatching {
             val prefs = ctx.uiDataStore.data.first()
-            if (prefs[KEY_DAILY_SUGGESTION_DATE] == dateKey) {
-                prefs[KEY_DAILY_SUGGESTION_TEXT]
+            if (prefs[scopedKey("daily_ai_suggestion_date")] == dateKey) {
+                prefs[scopedKey("daily_ai_suggestion_text")]
             } else {
                 null
             }
@@ -127,8 +129,8 @@ open class UiPreferenceStore private constructor(
             return
         }
         ctx.uiDataStore.edit { prefs ->
-            prefs[KEY_DAILY_SUGGESTION_DATE] = dateKey
-            prefs[KEY_DAILY_SUGGESTION_TEXT] = clean
+            prefs[scopedKey("daily_ai_suggestion_date")] = dateKey
+            prefs[scopedKey("daily_ai_suggestion_text")] = clean
         }
     }
 
@@ -136,10 +138,18 @@ open class UiPreferenceStore private constructor(
         const val MAX_HISTORY_COUNT = 10
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
-        private val KEY_SEARCH_HISTORY = stringPreferencesKey("search_history_json")
-        private val KEY_DAILY_SUGGESTION_DATE = stringPreferencesKey("daily_ai_suggestion_date")
-        private val KEY_DAILY_SUGGESTION_TEXT = stringPreferencesKey("daily_ai_suggestion_text")
         private val HISTORY_JSON = Json { ignoreUnknownKeys = true }
+
+        private fun scopedKey(base: String): Preferences.Key<String> {
+            val acc = online.liukoushuiblog.hub.core.security.HubAccountScope.currentAccount()
+                .trim()
+                .replace(Regex("[^A-Za-z0-9_-]"), "_")
+            return if (acc.isBlank() || acc == online.liukoushuiblog.hub.core.security.HubAccountVault.HUB_ADMIN_USERNAME) {
+                stringPreferencesKey(base)
+            } else {
+                stringPreferencesKey("${base}__${acc}")
+            }
+        }
 
         internal fun parseThemeMode(raw: String?): AppThemeMode =
             AppThemeMode.entries.firstOrNull { it.name == raw } ?: AppThemeMode.SYSTEM

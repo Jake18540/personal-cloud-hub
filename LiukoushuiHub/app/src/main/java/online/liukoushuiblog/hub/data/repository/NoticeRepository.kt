@@ -91,7 +91,14 @@ class NoticeRepository @Inject constructor(
                     continue
                 }
                 try {
-                    return json.decodeFromString<NoticeConfigResponse>(rawJson)
+                    val trimmed = rawJson.trim()
+                    if (trimmed.contains("\"data\"")) {
+                        val wrapped = runCatching {
+                            json.decodeFromString<NoticeApiResponse>(trimmed)
+                        }.getOrNull()
+                        if (wrapped?.data != null) return wrapped.data
+                    }
+                    return json.decodeFromString<NoticeConfigResponse>(trimmed)
                 } catch (e: Exception) {
                     Log.w("NoticeRepository", "Failed to parse notice JSON from $url: ${e.message}")
                 }

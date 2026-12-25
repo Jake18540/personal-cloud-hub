@@ -118,10 +118,10 @@ function _M.validate_post_request(raw)
         f_repro = nil
     end
 
-    -- 6. contact (选填, <= 100 字)
+    -- 6. contact (选填, <= 100 字, 强制单行剥离换行防 Markdown 注入)
     local f_contact = raw["contact"]
     if f_contact and type(f_contact) == "string" and f_contact ~= "" then
-        f_contact = _M.strip_control_chars(f_contact)
+        f_contact = _M.strip_control_chars(f_contact):gsub("[\r\n]+", " ")
         local contact_len = utf8_len(f_contact)
         if contact_len > 100 then
             return nil, "contact 长度不能超过 100 字", "contact", 40001

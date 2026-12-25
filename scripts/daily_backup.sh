@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+umask 077
 
 BACKUP_DIR="${BACKUP_DIR:-/data/backups/database}"
 TMP_DIR="${TMP_DIR:-${BACKUP_DIR}/.tmp}"
@@ -17,6 +18,15 @@ SYNC_OFFSITE_SCRIPT="${SYNC_OFFSITE_SCRIPT:-/usr/local/bin/sync_offsite_backup.p
 MIN_BACKUP_BYTES="${MIN_BACKUP_BYTES:-1024}"
 
 mkdir -p "$BACKUP_DIR" "$TMP_DIR"
+
+LOCK_FILE="${BACKUP_DIR}/.daily_backup.lock"
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCK_FILE"
+    if ! flock -n 9; then
+        echo "[WARN] Another daily_backup.sh instance is already running; skipping." >&2
+        exit 0
+    fi
+fi
 
 cleanup_tmp() {
     rm -f "$BACKUP_DIR"/*.tmp "$TMP_DIR"/*.db 2>/dev/null || true
@@ -74,8 +84,8 @@ import sqlite3
 import sys
 
 src_path, dst_path = sys.argv[1], sys.argv[2]
-src = sqlite3.connect(src_path)
-bkp = sqlite3.connect(dst_path)
+src = sqlite3.connect(src_path, timeout=30.0)
+bkp = sqlite3.connect(dst_path, timeout=30.0)
 try:
     src.backup(bkp)
 finally:
@@ -155,7 +165,7 @@ if [ -d "$VANBLOG_TENANTS_DIR" ]; then
 fi
 
 # 9. 自动保留最近 14 天的本地备份，清理过期历史备份
-find "$BACKUP_DIR" \( -name "*.sql.gz" -o -name "*.db.gz" -o -name "*.tar.gz" \) -mtime +14 -delete
+find "$BACKUP_DIR" -maxdepth 1 -type f \( -name "*.sql.gz" -o -name "*.db.gz" -o -name "*.tar.gz" \) -mtime +14 -delete
 
 # 10. 异地冷备同步与状态遥测记录（脚本缺失或同步失败均显式暴露非零退出码）
 if [ ! -f "$SYNC_OFFSITE_SCRIPT" ]; then
@@ -166,8 +176,9 @@ OFFSITE_ARGS=()
 if [ "${OFFSITE_FAIL_SOFT:-0}" = "1" ]; then
     OFFSITE_ARGS+=(--fail-soft)
 fi
-if ! "$PYTHON_BIN" "$SYNC_OFFSITE_SCRIPT" "${OFFSITE_ARGS[@]}"; then
-    OFFSITE_RC=$?
+OFFSITE_RC=0
+"$PYTHON_BIN" "$SYNC_OFFSITE_SCRIPT" "${OFFSITE_ARGS[@]}" || OFFSITE_RC=$?
+if [ "$OFFSITE_RC" -ne 0 ]; then
     echo "❌ Offsite sync failed with exit code ${OFFSITE_RC}" >&2
     exit "$OFFSITE_RC"
 fi

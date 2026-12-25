@@ -74,8 +74,21 @@ class ShareTargetActivity : ComponentActivity() {
     @Inject
     lateinit var localRagEngine: LocalRagEngine
 
+    @Inject
+    lateinit var hubAccountVault: online.liukoushuiblog.hub.core.security.HubAccountVault
+
+    @Inject
+    lateinit var privacyLockManager: online.liukoushuiblog.hub.core.security.PrivacyLockManager
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // 安全守卫：保险库未解锁时禁止通过外部 Share Intent 绕过鉴权写入日记/待办
+        if (hubAccountVault.authPhase.value != online.liukoushuiblog.hub.core.security.HubAuthPhase.UNLOCKED) {
+            Toast.makeText(this, "请先打开应用并解锁账号后再分享收集", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
 
         // 解析传入数据
         val receivedText = intent.getStringExtra(Intent.EXTRA_TEXT)

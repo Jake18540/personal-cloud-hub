@@ -66,6 +66,9 @@ REQUIRED_R8_CLASSES: tuple[str, ...] = (
 
 FORBIDDEN_CLEARTEXT_URLS: tuple[bytes, ...] = (
     b"http://203.0.113.10",
+    b"http://100.64.0.10",
+    b"http://example.com",
+    b"http://legacy.example.com",
 )
 
 
@@ -174,6 +177,7 @@ def run_adb_smoke_if_connected(apk_path: str) -> None:
     serial = online_serials[0]
     print(f"📱 [ADB Smoke] 检测到设备 {serial}，正在安装 Release APK 并执行冷启冒烟...")
     subprocess.run(["adb", "-s", serial, "install", "-r", apk_path], check=True, timeout=120)
+    subprocess.run(["adb", "-s", serial, "shell", "am", "force-stop", APP_ID], check=False, timeout=10)
     subprocess.run(["adb", "-s", serial, "logcat", "-c"], check=False, timeout=10)
     subprocess.run(
         ["adb", "-s", serial, "shell", "am", "start", "-W", "-n", f"{APP_ID}/.MainActivity"],
@@ -193,15 +197,24 @@ def run_adb_smoke_if_connected(apk_path: str) -> None:
 
     app_pid = pid_proc.stdout.strip().split()[0]
     log_proc = subprocess.run(
-        ["adb", "-s", serial, "logcat", "--pid", app_pid, "-d", "-v", "brief"],
+        ["adb", "-s", serial, "logcat", "-d", "-v", "brief"],
         capture_output=True,
         text=True,
         check=False,
         timeout=15,
     )
-    for bad_marker in ("FATAL EXCEPTION", "ClassNotFoundException", "SerializationException"):
+    if log_proc.returncode != 0:
+        raise AssertionError(f"Release adb logcat failed (rc={log_proc.returncode}) on {serial}")
+    for bad_marker in (
+        "FATAL EXCEPTION",
+        "ClassNotFoundException",
+        "NoClassDefFoundError",
+        "NoSuchMethodError",
+        "VerifyError",
+        "SerializationException",
+    ):
         if bad_marker in log_proc.stdout:
-            raise AssertionError(f"Release adb logcat detected {bad_marker} for pid {app_pid}")
+            raise AssertionError(f"Release adb logcat detected {bad_marker} for {APP_ID} (pid={app_pid})")
     print(f"✅ [ADB Smoke] 设备 {serial} Release 冷启与日志零崩溃通过！(pid={app_pid})")
 
 
