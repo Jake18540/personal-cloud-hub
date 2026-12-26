@@ -10,7 +10,7 @@ import json
 import os
 from typing import Any
 
-DEFAULT_LOG_PATH = "/opt/1panel/apps/openresty/openresty/log/hub_api_audit.log"
+DEFAULT_LOG_PATH = "/data/hub/openresty/log/hub_api_audit.log"
 DEFAULT_OUTPUT_PATH = "/var/log/liukoushui/api_audit_alert.json"
 
 

@@ -29,7 +29,7 @@ import urllib.request
 from typing import List, Optional
 
 NOTICE_URL = "https://example.com/app/notice.json"
-REMOTE_PATH = "/opt/1panel/apps/openresty/openresty/root/app/notice.json"
+REMOTE_PATH = "/data/hub/openresty/html/app/notice.json"
 
 
 def sanitize_notice_content(content: str) -> str:
@@ -140,16 +140,21 @@ def fetch_online_notice() -> dict:
 
 
 def upload_notice_to_vps(notice_dict: dict) -> None:
-    """Write notice JSON to a secure temp file and atomically swap it on VPS via unique .tmp + mv -f."""
+    """Write notice JSON to a secure temp file and atomically swap it on VPS via /tmp stage + sudo mv -f."""
     local_temp = None
+    stage_tmp = f"/tmp/notice.json.tmp.{os.getpid()}"
     remote_tmp = f"{REMOTE_PATH}.tmp.{os.getpid()}"
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".json", delete=False) as tf:
             json.dump(notice_dict, tf, ensure_ascii=False, indent=2)
             local_temp = tf.name
 
-        subprocess.check_call(["scp", local_temp, f"vps:{remote_tmp}"])
-        subprocess.check_call(["ssh", "vps", f"chmod 644 {remote_tmp} && mv -f {remote_tmp} {REMOTE_PATH}"])
+        subprocess.check_call(["scp", local_temp, f"vps:{stage_tmp}"])
+        subprocess.check_call([
+            "ssh",
+            "vps",
+            f"sudo cp -f {stage_tmp} {remote_tmp} && sudo chmod 644 {remote_tmp} && sudo mv -f {remote_tmp} {REMOTE_PATH} && rm -f {stage_tmp}",
+        ])
         print("✅ 公告文件已成功同步至 VPS 网站根目录！")
         print(f"👉 在线直链: {NOTICE_URL}")
     finally:

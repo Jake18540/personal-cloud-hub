@@ -11,8 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cloudflare_dns
 
-SSL_DIR = Path("/opt/1panel/apps/openresty/openresty/conf/ssl")
-NGINX_DIR = Path("/opt/1panel/www/conf.d")
+SSL_DIR = Path("/data/hub/openresty/ssl")
+NGINX_DIR = Path("/data/hub/openresty/conf.d")
 _USER_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 
@@ -36,7 +36,7 @@ def issue(domain: str, username: str) -> dict:
     try:
         r = subprocess.run(
             ["/root/.acme.sh/acme.sh", "--issue", "-d", d_clean, "--webroot",
-             "/opt/1panel/apps/openresty/openresty/root", "--keylength", "ec-256"],
+             "/data/hub/openresty/html", "--keylength", "ec-256"],
             capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
         return {"ok": False, "step": "acme", "error": "timeout"}
@@ -47,7 +47,7 @@ def issue(domain: str, username: str) -> dict:
         return {"ok": False, "step": "validate", "error": "invalid_path"}
     dest.mkdir(parents=True, exist_ok=True)
     import os
-    nginx_container = os.environ.get("OPENRESTY_CONTAINER", "1Panel-openresty-web4")
+    nginx_container = os.environ.get("OPENRESTY_CONTAINER", "hub-openresty")
     try:
         inst = subprocess.run(
             ["/root/.acme.sh/acme.sh", "--install-cert", "-d", d_clean, "--ecc",

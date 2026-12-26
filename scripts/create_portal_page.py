@@ -21,7 +21,7 @@ def build_portal_page_html(probe_fn=probe_service_status):
     blog_status, blog_status_text = probe_fn("https://example.com")
     app_status, _ = probe_fn("https://example.com/download")
     memos_status, memos_status_text = probe_fn("https://memos.example.com")
-    ops_status, ops_status_text = probe_fn("https://203.0.113.10:14854")
+    ops_status, ops_status_text = probe_fn("https://kuma.example.com")
 
     app_status_text = app_version_label if app_status == "online" else f"{app_version_label} · 异常"
 
@@ -83,14 +83,14 @@ def build_portal_page_html(probe_fn=probe_service_status):
             "category_name": "系统运维",
             "icon": '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>',
             "icon_bg": "#334155",
-            "title": "1Panel 运维控制台",
-            "badge": "Linux 运维",
+            "title": "Uptime Kuma 监控",
+            "badge": "服务监控",
             "status": ops_status,
             "status_text": ops_status_text,
-            "desc": "现代化开源 Linux 服务器运维与 Docker 容器综合控制台。实时监控服务器 CPU、内存、存储与网络流量，统一管控容器编排与反向代理健康状态。",
-            "tags": ["运维监控", "Docker", "OpenResty", "需管理员凭据"],
-            "primary_url": "https://203.0.113.10:14854",
-            "primary_label": "运维管理入口",
+            "desc": "实时监控博客、日记、待办、AI 网关与账号服务的可用性、响应延迟及 TLS 证书剩余寿命。",
+            "tags": ["运维监控", "Docker", "OpenResty", "TLS 巡检"],
+            "primary_url": "https://kuma.example.com",
+            "primary_label": "进入监控面板",
             "secondary_url": "",
             "secondary_label": "",
         },

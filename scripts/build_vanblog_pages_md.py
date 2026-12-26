@@ -229,9 +229,9 @@ def build_portal_markdown() -> str:
     out.append("")
     out.append("| 组件 | 说明 |")
     out.append("| --- | --- |")
-    out.append("| 服务器 | 203.0.113.10（公网弹性 IP） |")
-    out.append("| 反向代理 | OpenResty + HTTP/2 长连接 |")
-    out.append("| 容器编排 | Docker + 1Panel |")
+    out.append("| 服务器 | 203.0.113.10（GCP 台湾过渡机，e2-medium） |")
+    out.append("| 反向代理 | OpenResty + HTTP/2 长连接（`hub-openresty`） |")
+    out.append("| 容器编排 | Docker Compose（`/data/hub/`，已去 1Panel 化） |")
     out.append("| 传输安全 | TLS 1.3 + 限流防护 + Cloudflare 边缘 |")
     out.append("")
     return "\n".join(out).strip() + "\n"

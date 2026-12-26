@@ -8,15 +8,20 @@ This guide walks through configuring every component of **personal-cloud-hub** o
 
 | Component | Internal Bind | Example Domain | Data / Config Path |
 | --- | --- | --- | --- |
-| VanBlog (Main) | `127.0.0.1:3000` | `https://example.com` | `/data/apps/vanblog/data/vanblog.db` |
-| VanBlog (Tenants) | `127.0.0.1:3101+` | `https://<tenant>.example.com` | `/data/apps/vanblog-<tenant>/data/vanblog.db` |
-| Vikunja (Todos) | `127.0.0.1:3456` | `https://todo.example.com` | MariaDB `vikunja` |
-| Memos (Journal) | `127.0.0.1:5230` | `https://memos.example.com` | `/opt/1panel/apps/local/memos/data/memos_prod.db` |
-| `hub-accounts` | `127.0.0.1:8787` | `https://accounts.example.com` | `/etc/hub-accounts/hub-accounts.env` |
-| AI Gateway | `127.0.0.1:3430` | `https://magpie.example.com` | OpenAI-compatible API |
-| Uptime Kuma | `127.0.0.1:3001` | `https://kuma.example.com` | `/opt/1panel/apps/uptime-kuma/uptime-kuma/data/kuma.db` |
+| OpenResty Edge | `0.0.0.0:80,443` (`hub-openresty`) | `https://example.com` | `/data/hub/openresty/` |
+| MariaDB 11.8 | `127.0.0.1:3306` (`hub-mariadb`) | internal only | `/data/hub/mariadb/data/` (`vikunja` DB) |
+| VanBlog (Main) | `127.0.0.1:3000` (`vanblog`) | `https://example.com` | `/data/hub/apps/vanblog/data/vanblog.db` |
+| VanBlog (Tenants) | `127.0.0.1:3101+` (`vanblog-<tenant>`) | `https://<tenant>.example.com` | `/data/hub/apps/vanblog-<tenant>/data/vanblog.db` |
+| Vikunja (Todos) | `127.0.0.1:3456` (`vikunja.service`) | `https://todo.example.com` | `/data/hub/vikunja/` + MariaDB `vikunja` |
+| Memos (Journal) | `127.0.0.1:5230` (`memos`, **pinned `0.31.0`**) | `https://memos.example.com` | `/data/hub/memos/memos_prod.db` |
+| `hub-accounts` | `127.0.0.1:8787` (`hub-accounts.service`) | `https://accounts.example.com` | `/data/hub/hub-accounts/hub-accounts.env` |
+| Magpie AI Gateway | `127.0.0.1:3425,3430` (`magpie`) | `https://magpie.example.com` | `/data/hub/magpie/config/` |
+| Uptime Kuma | `127.0.0.1:3001` (`uptime-kuma`) | `https://kuma.example.com` | `/data/hub/kuma/kuma.db` |
+| Vaultwarden | `127.0.0.1:8220` (`vaultwarden`) | `https://vault.example.com` | `/data/hub/vaultwarden/` |
 
-Keep all upstream services bound to `127.0.0.1` or internal Docker networks; expose only ports `80` and `443` through OpenResty.
+> **Important version lock:** Pin Memos to **`neosmemo/memos:0.31.0`** — do **not** track `:stable` (26.x breaks `feedback-api` with HTTP 410). Legacy `halo-pro` (Halo 2) and `ai-gateway` are decommissioned; AI traffic is unified on `magpie`.
+
+Keep all upstream services bound to `127.0.0.1` or internal Docker networks; expose only ports `80` and `443` through `hub-openresty`. No 1Panel panel is required — the stack runs under plain Docker Compose (`/data/hub/docker-compose.yml`).
 
 ---
 
@@ -44,8 +49,8 @@ After=network.target
 
 [Service]
 Type=simple
-EnvironmentFile=/etc/hub-accounts/hub-accounts.env
-ExecStart=/usr/bin/python3 /opt/hub-accounts/server.py --host 127.0.0.1 --port 8787 --data-file /data/hub-accounts/accounts.json
+EnvironmentFile=/data/hub/hub-accounts/hub-accounts.env
+ExecStart=/usr/bin/python3 /data/hub/hub-accounts/code/server.py --host 127.0.0.1 --port 8787 --data-file /data/hub/hub-accounts/data/accounts.json
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
@@ -64,8 +69,8 @@ WantedBy=multi-user.target
 4. Copy `notice-admin/secret.key.example` to `notice-admin/secret.key` (`chmod 600`) with a strong single-line token.
 5. Validate before reloading:
    ```bash
-   docker exec <openresty-container> openresty -t
-   docker exec <openresty-container> openresty -s reload
+   docker exec hub-openresty openresty -t
+   docker exec hub-openresty openresty -s reload
    ```
 
 ---

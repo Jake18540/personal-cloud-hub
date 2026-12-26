@@ -2,18 +2,18 @@
 set -euo pipefail
 umask 077
 
-BACKUP_DIR="${BACKUP_DIR:-/data/backups/database}"
+BACKUP_DIR="${BACKUP_DIR:-/data/hub/backups/database}"
 TMP_DIR="${TMP_DIR:-${BACKUP_DIR}/.tmp}"
 DOCKER_BIN="${DOCKER_BIN:-docker}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-MARIADB_CONTAINER="${MARIADB_CONTAINER:-1Panel-mariadb-o6M2}"
-MEMOS_DB="${MEMOS_DB:-/opt/1panel/apps/local/memos/data/memos_prod.db}"
-AIGATEWAY_DB="${AIGATEWAY_DB:-/opt/1panel/apps/ai-gateway/ai-gateway/data/db/ai-gateway.db}"
-KUMA_DB="${KUMA_DB:-/opt/1panel/apps/uptime-kuma/uptime-kuma/data/kuma.db}"
-VANBLOG_DB="${VANBLOG_DB:-/data/apps/vanblog/data/vanblog.db}"
-VANBLOG_TENANTS_DIR="${VANBLOG_TENANTS_DIR:-/data/apps}"
-MAGPIE_PARENT="${MAGPIE_PARENT:-/opt/1panel/apps/local/magpie}"
-VAULTWARDEN_DIR="${VAULTWARDEN_DIR:-/data/vaultwarden}"
+MARIADB_CONTAINER="${MARIADB_CONTAINER:-hub-mariadb}"
+MEMOS_DB="${MEMOS_DB:-/data/hub/memos/memos_prod.db}"
+AIGATEWAY_DB="${AIGATEWAY_DB:-/data/hub/ai-gateway/ai-gateway.db}"
+KUMA_DB="${KUMA_DB:-/data/hub/kuma/kuma.db}"
+VANBLOG_DB="${VANBLOG_DB:-/data/hub/apps/vanblog/data/vanblog.db}"
+VANBLOG_TENANTS_DIR="${VANBLOG_TENANTS_DIR:-/data/hub/apps}"
+MAGPIE_PARENT="${MAGPIE_PARENT:-/data/hub/magpie}"
+VAULTWARDEN_DIR="${VAULTWARDEN_DIR:-/data/hub/vaultwarden}"
 SYNC_OFFSITE_SCRIPT="${SYNC_OFFSITE_SCRIPT:-/usr/local/bin/sync_offsite_backup.py}"
 MIN_BACKUP_BYTES="${MIN_BACKUP_BYTES:-1024}"
 

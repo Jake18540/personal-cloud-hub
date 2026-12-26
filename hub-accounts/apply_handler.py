@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cloudflare_dns  # noqa: E402
 import server as hub  # noqa: E402
 
-NGINX_TENANT_DIR = Path(os.environ.get("HUB_NGINX_TENANT_DIR", "/opt/1panel/www/conf.d"))
+NGINX_TENANT_DIR = Path(os.environ.get("HUB_NGINX_TENANT_DIR", "/data/hub/openresty/conf.d"))
 VANBLOG_APPS_DIR = Path(os.environ.get("HUB_VANBLOG_APPS_DIR", "/data/apps"))
 VANBLOG_BASE_PORT = int(os.environ.get("HUB_VANBLOG_BASE_PORT", "3101"))
 
@@ -163,7 +163,7 @@ server {{
 """,
         encoding="utf-8",
     )
-    nginx_container = env.get("OPENRESTY_CONTAINER", "1Panel-openresty-web4")
+    nginx_container = env.get("OPENRESTY_CONTAINER", "hub-openresty")
     t_res = subprocess.run(["docker", "exec", nginx_container, "nginx", "-t"], capture_output=True, text=True)
     if t_res.returncode != 0:
         if prev_conf is not None:

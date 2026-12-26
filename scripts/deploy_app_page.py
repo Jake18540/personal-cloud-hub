@@ -1,3 +1,5 @@
+# [DEPRECATED 2026-12-26] Halo 2 (1Panel-halo-dLif / halo_mew38c) 已下线，
+# 客户端下载页已迁移至 VanBlog custom_pages，请改用 scripts/deploy_vanblog_pages.py。
 import argparse
 import datetime
 

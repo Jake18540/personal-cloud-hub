@@ -9,7 +9,7 @@
 # ==============================================================================
 set -euo pipefail
 
-OUT="${FEEDBACK_SNAPSHOT_OUT:-/opt/1panel/apps/openresty/openresty/root/app/feedback.json}"
+OUT="${FEEDBACK_SNAPSHOT_OUT:-/data/hub/openresty/html/app/feedback.json}"
 LOCK="${OUT}.lock"
 
 mkdir -p "$(dirname "$OUT")"

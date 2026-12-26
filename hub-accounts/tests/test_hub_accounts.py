@@ -644,7 +644,7 @@ class HubAccountsSecurityAndConcurrencyTest(unittest.TestCase):
         apply_src = (Path(__file__).resolve().parent.parent / "apply_handler.py").read_text(encoding="utf-8")
         self.assertIn("mereith/van-blog:latest", apply_src)
         self.assertIn("hub-tenant-{domain}.conf", apply_src)
-        self.assertEqual(Path("/opt/1panel/www/conf.d"), apply_handler.NGINX_TENANT_DIR)
+        self.assertEqual(Path("/data/hub/openresty/conf.d"), apply_handler.NGINX_TENANT_DIR)
 
         bdir = Path(self.tmp.name) / "tenants"
         bdir.mkdir(exist_ok=True)

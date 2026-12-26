@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cloudflare_dns  # noqa: E402
 import server as hub  # noqa: E402
 
-NGINX_TENANT_DIR = Path(os.environ.get("HUB_NGINX_TENANT_DIR", "/opt/1panel/www/conf.d"))
+NGINX_TENANT_DIR = Path(os.environ.get("HUB_NGINX_TENANT_DIR", "/data/hub/openresty/conf.d"))
 VANBLOG_APPS_DIR = Path(os.environ.get("HUB_VANBLOG_APPS_DIR", "/data/apps"))
 TENANT_BACKUPS_DIR = Path(os.environ.get("HUB_TENANT_BACKUPS_DIR", "/data/backups/tenants"))
 
@@ -70,7 +70,7 @@ def _cleanup_runtime_artifacts(username: str, env: dict[str, str]) -> dict:
     conf_file = nginx_dir / f"hub-tenant-{username}.example.com.conf"
     if conf_file.exists():
         conf_file.unlink(missing_ok=True)
-        nginx_container = env.get("OPENRESTY_CONTAINER", "1Panel-openresty-web4")
+        nginx_container = env.get("OPENRESTY_CONTAINER", "hub-openresty")
         r_res = subprocess.run(["docker", "exec", nginx_container, "nginx", "-s", "reload"], capture_output=True, text=True, check=False)
         detail["nginx_removed"] = str(conf_file)
         detail["nginx_reload_rc"] = r_res.returncode

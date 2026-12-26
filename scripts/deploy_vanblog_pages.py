@@ -25,7 +25,7 @@ from build_vanblog_pages_md import build_download_markdown, build_portal_markdow
 
 REMOTE = r'''
 import datetime, sqlite3, sys
-p = "/data/apps/vanblog/data/vanblog.db"
+p = "/data/hub/apps/vanblog/data/vanblog.db"
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 con = sqlite3.connect(p); cur = con.cursor()
 for path, f, af in [("/download", "/tmp/vanblog_custom_download.html", "/tmp/vanblog_article_download.html"),
@@ -65,7 +65,7 @@ def main() -> int:
         adp.write_text(build_download_markdown(), encoding="utf-8")
         app.write_text(build_portal_markdown(), encoding="utf-8")
         subprocess.run(["scp", "-q", str(dp), str(pp), str(adp), str(app), "vps:/tmp/"], check=True)
-    subprocess.run(["ssh", "vps", "python3 - && docker restart vanblog >/dev/null"], input=REMOTE, text=True, check=True)
+    subprocess.run(["ssh", "vps", "sudo python3 - && docker restart vanblog >/dev/null"], input=REMOTE, text=True, check=True)
     expected_ver = os.environ.get("HUB_EXPECTED_VERSION", "").strip()
     if not a.no_verify:
         for url, marker in [("https://example.com/download", "立即下载"), ("https://example.com/portal", "服务入口")]:

@@ -14,12 +14,12 @@ import socket
 import time
 from typing import Any, Callable, Iterable
 
-DEFAULT_OUTPUT_PATH = "/opt/1panel/apps/openresty/openresty/root/app/ops_health.json"
-DEFAULT_BACKUP_DIR = "/data/backups/database"
+DEFAULT_OUTPUT_PATH = "/data/hub/openresty/html/app/ops_health.json"
+DEFAULT_BACKUP_DIR = "/data/hub/backups/database"
 DEFAULT_DISK_HISTORY_PATH = "/var/lib/liukoushui/disk_history.json"
 DEFAULT_OFFSITE_STATUS_PATH = "/var/lib/liukoushui/offsite_backup.json"
 DEFAULT_VERIFY_STATUS_PATH = "/var/lib/liukoushui/backup_verify.json"
-DEFAULT_VANBLOG_TENANTS_DIR = "/data/apps"
+DEFAULT_VANBLOG_TENANTS_DIR = "/data/hub/apps"
 MIN_VALID_BACKUP_BYTES = 1024
 VERIFY_STALE_DAYS = 8.0
 
