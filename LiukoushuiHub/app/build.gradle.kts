@@ -18,8 +18,8 @@ android {
         applicationId = "online.liukoushuiblog.hub"
         minSdk = 26
         targetSdk = 35
-        versionCode = 153
-        versionName = "1.6.20"
+        versionCode = 154
+        versionName = "1.6.21"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

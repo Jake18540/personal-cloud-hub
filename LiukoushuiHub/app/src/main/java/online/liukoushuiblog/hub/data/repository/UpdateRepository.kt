@@ -154,8 +154,14 @@ class UpdateRepository @Inject constructor(
                 val bodyStr = response.body?.string()
                     ?: return Result.failure(IOException("网站源返回空内容"))
                 val info = json.decodeFromString<AppUpdateInfo>(bodyStr)
-                val sanitizedUrl = info.downloadUrl
-                    .replace("http://example.com", "https://example.com")
+                val rawUrl = info.downloadUrl.trim()
+                val sanitizedUrl = if (rawUrl.startsWith("http://", ignoreCase = true) &&
+                    rawUrl.substringAfter("://").substringBefore("/").equals("example.com", ignoreCase = true)
+                ) {
+                    "https://" + rawUrl.substringAfter("://")
+                } else {
+                    rawUrl
+                }
                 if (!isAllowedUpdateEndpointUrl(sanitizedUrl)) {
                     return Result.failure(SecurityException("拒绝不安全的非 HTTPS 下载地址: $sanitizedUrl"))
                 }
